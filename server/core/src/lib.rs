@@ -1,0 +1,148 @@
+//! Tipos compartidos de la plataforma: el recurso `App` (CRD) y convenciones comunes.
+//!
+//! Este crate no habla con Kubernetes: solo define *qué* es una App.
+//! El operator y la API lo usan para que ambos hablen exactamente el mismo idioma.
+
+pub mod cluster;
+
+use std::collections::BTreeMap;
+
+use kube::CustomResource;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+/// Grupo de la API de Kubernetes de nuestros recursos (`kubectl get apps.paas.dev`).
+pub const API_GROUP: &str = "paas.dev";
+
+/// Nombre con el que el operator se identifica al aplicar cambios (server-side apply).
+pub const FIELD_MANAGER: &str = "paas-operator";
+
+/// Etiquetas estándar de Kubernetes que ponemos en todo lo que creamos.
+pub const MANAGED_BY_LABEL: &str = "app.kubernetes.io/managed-by";
+pub const MANAGED_BY_VALUE: &str = "paas";
+pub const INSTANCE_LABEL: &str = "app.kubernetes.io/instance";
+
+/// Una aplicación desplegada en la plataforma.
+///
+/// El usuario describe lo que quiere (imagen, puerto, réplicas…) y el operator
+/// se encarga de crear y mantener el Deployment, el Service y el Ingress.
+#[derive(CustomResource, Serialize, Deserialize, Clone, Debug, PartialEq, JsonSchema)]
+#[kube(
+    group = "paas.dev",
+    version = "v1alpha1",
+    kind = "App",
+    plural = "apps",
+    shortname = "papp",
+    namespaced,
+    status = "AppStatus",
+    printcolumn = r#"{"name":"Phase","type":"string","jsonPath":".status.phase"}"#,
+    printcolumn = r#"{"name":"Ready","type":"integer","jsonPath":".status.readyReplicas"}"#,
+    printcolumn = r#"{"name":"URL","type":"string","jsonPath":".status.url"}"#,
+    printcolumn = r#"{"name":"Image","type":"string","jsonPath":".spec.image","priority":1}"#,
+    printcolumn = r#"{"name":"Age","type":"date","jsonPath":".metadata.creationTimestamp"}"#
+)]
+#[serde(rename_all = "camelCase")]
+pub struct AppSpec {
+    /// Imagen OCI a desplegar, por ejemplo `ghcr.io/usuario/mi-app:latest`.
+    #[schemars(length(min = 1))]
+    pub image: String,
+
+    /// Puerto en el que la aplicación escucha dentro del contenedor.
+    #[serde(default = "default_port")]
+    #[schemars(range(min = 1, max = 65535))]
+    pub port: i32,
+
+    /// Cantidad de copias de la aplicación. `0` la detiene sin borrarla.
+    #[serde(default = "default_replicas")]
+    #[schemars(range(min = 0, max = 20))]
+    pub replicas: i32,
+
+    /// Variables de entorno que recibe la aplicación.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub env: Vec<EnvVar>,
+
+    /// Dominio público. Si se omite, se genera `<app>-<namespace>.<dominio base>`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+}
+
+fn default_port() -> i32 {
+    8080
+}
+
+fn default_replicas() -> i32 {
+    1
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, JsonSchema)]
+pub struct EnvVar {
+    #[schemars(length(min = 1))]
+    pub name: String,
+    #[serde(default)]
+    pub value: String,
+}
+
+/// Lo que el operator observa del estado real de la App.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AppStatus {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase: Option<AppPhase>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub ready_replicas: i32,
+    /// Detalle legible del estado (por ejemplo, por qué falló).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    /// `metadata.generation` del spec que el operator ya procesó.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observed_generation: Option<i64>,
+}
+
+/// Fase de alto nivel de una App, pensada para mostrarse directamente en la UI.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, JsonSchema)]
+pub enum AppPhase {
+    /// Recién creada; el operator aún no la procesa.
+    Pending,
+    /// Hay réplicas arrancando o actualizándose.
+    Deploying,
+    /// Todas las réplicas pedidas están listas.
+    Running,
+    /// `replicas: 0`: la app existe pero está apagada.
+    Stopped,
+    /// Kubernetes no logró desplegarla.
+    Failed,
+}
+
+/// Etiquetas que identifican los recursos que pertenecen a una App.
+/// Se usan también como selector, por lo que **no deben cambiar** una vez creada.
+pub fn selector_labels(app_name: &str) -> BTreeMap<String, String> {
+    BTreeMap::from([
+        (INSTANCE_LABEL.to_string(), app_name.to_string()),
+        (MANAGED_BY_LABEL.to_string(), MANAGED_BY_VALUE.to_string()),
+    ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kube::CustomResourceExt;
+
+    #[test]
+    fn spec_applies_defaults() {
+        let spec: AppSpec = serde_json::from_str(r#"{"image":"nginx"}"#).unwrap();
+        assert_eq!(spec.port, 8080);
+        assert_eq!(spec.replicas, 1);
+        assert!(spec.env.is_empty());
+        assert_eq!(spec.host, None);
+    }
+
+    #[test]
+    fn crd_has_expected_identity() {
+        let crd = App::crd();
+        assert_eq!(crd.spec.group, API_GROUP);
+        assert_eq!(crd.spec.names.kind, "App");
+        assert_eq!(crd.spec.scope, "Namespaced");
+    }
+}

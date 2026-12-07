@@ -1,0 +1,5 @@
+# Seguridad: todo `cargo run` / `cargo test` de este proyecto usa SOLO el
+# cluster local de desarrollo, aunque tu shell apunte a otro (p. ej. producción).
+[env]
+KUBECONFIG = { value = ".kube/paas.yaml", relative = true, force = true }
+PAAS_PUBLIC_PORT = { value = "8080", force = false }

@@ -1,0 +1,80 @@
+<script lang="ts">
+	import { t } from '#lib/i18n/index.svelte.ts';
+	import { parseDotenv } from '#lib/utils/dotenv.ts';
+	import type { EnvVar } from '#lib/api/types.ts';
+
+	let { env = $bindable([]), disabled = false }: { env: EnvVar[]; disabled?: boolean } = $props();
+
+	let pasting = $state(false);
+	let pasted = $state('');
+
+	function importDotenv() {
+		const incoming = parseDotenv(pasted);
+		// Las claves repetidas se reemplazan por el valor pegado.
+		const names = new Set(incoming.map((v) => v.name));
+		env = [...env.filter((v) => !names.has(v.name)), ...incoming];
+		pasted = '';
+		pasting = false;
+	}
+</script>
+
+<div class="space-y-2">
+	{#each env as variable, i (i)}
+		<div class="flex gap-2">
+			<input
+				class="input w-2/5 font-mono text-xs"
+				placeholder={t('app.envKey')}
+				bind:value={variable.name}
+				{disabled}
+				spellcheck="false"
+				autocomplete="off"
+			/>
+			<input
+				class="input flex-1 font-mono text-xs"
+				placeholder={t('app.envValue')}
+				bind:value={variable.value}
+				{disabled}
+				spellcheck="false"
+				autocomplete="off"
+			/>
+			{#if !disabled}
+				<button
+					type="button"
+					class="btn-ghost px-2"
+					aria-label={t('common.remove')}
+					onclick={() => (env = env.filter((_, j) => j !== i))}
+				>
+					<svg class="size-4" fill="none" viewBox="0 0 24 24" stroke-width="1.8" stroke="currentColor">
+						<path stroke-linecap="round" stroke-linejoin="round" d="M6 18 18 6M6 6l12 12" />
+					</svg>
+				</button>
+			{/if}
+		</div>
+	{:else}
+		<p class="text-sm text-zinc-500">{t('app.envEmpty')}</p>
+	{/each}
+
+	{#if !disabled}
+		{#if pasting}
+			<div class="rounded-lg border border-zinc-200 bg-zinc-50 p-3">
+				<textarea
+					class="input h-28 font-mono text-xs"
+					placeholder={'DATABASE_URL=postgres://...\nNODE_ENV=production'}
+					bind:value={pasted}
+				></textarea>
+				<p class="hint">{t('app.envPasteHint')}</p>
+				<div class="mt-2 flex justify-end gap-2">
+					<button type="button" class="btn-ghost" onclick={() => (pasting = false)}>{t('common.cancel')}</button>
+					<button type="button" class="btn-secondary" onclick={importDotenv}>{t('app.envImport')}</button>
+				</div>
+			</div>
+		{:else}
+			<div class="flex gap-2 pt-1">
+				<button type="button" class="btn-secondary" onclick={() => (env = [...env, { name: '', value: '' }])}>
+					+ {t('app.envAdd')}
+				</button>
+				<button type="button" class="btn-ghost" onclick={() => (pasting = true)}>{t('app.envPaste')}</button>
+			</div>
+		{/if}
+	{/if}
+</div>

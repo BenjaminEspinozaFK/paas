@@ -1,0 +1,121 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: apps.paas.dev
+spec:
+  group: paas.dev
+  names:
+    kind: App
+    plural: apps
+    shortNames:
+    - papp
+    singular: app
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .status.readyReplicas
+      name: Ready
+      type: integer
+    - jsonPath: .status.url
+      name: URL
+      type: string
+    - jsonPath: .spec.image
+      name: Image
+      priority: 1
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: Auto-generated derived type for AppSpec via `CustomResource`
+        properties:
+          spec:
+            description: |-
+              Una aplicación desplegada en la plataforma.
+
+              El usuario describe lo que quiere (imagen, puerto, réplicas…) y el operator
+              se encarga de crear y mantener el Deployment, el Service y el Ingress.
+            properties:
+              env:
+                description: Variables de entorno que recibe la aplicación.
+                items:
+                  properties:
+                    name:
+                      minLength: 1
+                      type: string
+                    value:
+                      default: ''
+                      type: string
+                  required:
+                  - name
+                  type: object
+                type: array
+              host:
+                description: Dominio público. Si se omite, se genera `<app>-<namespace>.<dominio base>`.
+                nullable: true
+                type: string
+              image:
+                description: Imagen OCI a desplegar, por ejemplo `ghcr.io/usuario/mi-app:latest`.
+                minLength: 1
+                type: string
+              port:
+                default: 8080
+                description: Puerto en el que la aplicación escucha dentro del contenedor.
+                format: int32
+                maximum: 65535.0
+                minimum: 1.0
+                type: integer
+              replicas:
+                default: 1
+                description: Cantidad de copias de la aplicación. `0` la detiene sin borrarla.
+                format: int32
+                maximum: 20.0
+                minimum: 0.0
+                type: integer
+            required:
+            - image
+            type: object
+          status:
+            description: Lo que el operator observa del estado real de la App.
+            nullable: true
+            properties:
+              message:
+                description: Detalle legible del estado (por ejemplo, por qué falló).
+                nullable: true
+                type: string
+              observedGeneration:
+                description: '`metadata.generation` del spec que el operator ya procesó.'
+                format: int64
+                nullable: true
+                type: integer
+              phase:
+                description: Fase de alto nivel de una App, pensada para mostrarse directamente en la UI.
+                enum:
+                - Pending
+                - Deploying
+                - Running
+                - Stopped
+                - Failed
+                nullable: true
+                type: string
+              readyReplicas:
+                default: 0
+                format: int32
+                type: integer
+              url:
+                nullable: true
+                type: string
+            type: object
+        required:
+        - spec
+        title: App
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

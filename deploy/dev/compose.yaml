@@ -1,0 +1,18 @@
+# Base de datos de desarrollo: `make db`
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: paas
+      POSTGRES_PASSWORD: paas
+      POSTGRES_DB: paas
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - paas-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "paas"]
+      interval: 2s
+      retries: 15
+volumes:
+  paas-db:

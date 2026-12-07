@@ -1,0 +1,107 @@
+//! Configuración del operator, leída desde variables de entorno.
+//! Nada específico de una instalación (dominios, clases de ingress…) va en el código.
+
+use anyhow::Context as _;
+
+#[derive(Clone, Debug)]
+pub struct Config {
+    /// Dominio base para las URLs generadas: `<app>-<namespace>.<base_domain>`.
+    pub base_domain: String,
+    /// IngressClass a usar. `None` = la clase por defecto del cluster.
+    pub ingress_class: Option<String>,
+    /// `http` o `https`, solo para construir la URL que se muestra en el status.
+    pub url_scheme: String,
+    /// Puerto público si no es el estándar (en local, 8080).
+    pub public_port: Option<u16>,
+    /// Namespace del controlador de ingress: el único de afuera que puede
+    /// enviar tráfico a las apps de un proyecto (ver `resources::network_policy`).
+    pub ingress_namespace: String,
+}
+
+impl Config {
+    pub fn from_env() -> anyhow::Result<Self> {
+        let public_port = match std::env::var("PAAS_PUBLIC_PORT") {
+            Ok(v) if !v.is_empty() => {
+                Some(v.parse().context("PAAS_PUBLIC_PORT debe ser un número")?)
+            }
+            _ => None,
+        };
+        Ok(Self {
+            base_domain: env_or("PAAS_BASE_DOMAIN", "localhost"),
+            ingress_class: std::env::var("PAAS_INGRESS_CLASS")
+                .ok()
+                .filter(|v| !v.is_empty()),
+            url_scheme: env_or("PAAS_URL_SCHEME", "http"),
+            public_port,
+            ingress_namespace: env_or("PAAS_INGRESS_NAMESPACE", "traefik"),
+        })
+    }
+
+    /// Dominio de una App: el que pidió el usuario o uno generado.
+    pub fn host_for(&self, app: &str, namespace: &str, requested: Option<&str>) -> String {
+        match requested {
+            Some(host) if !host.is_empty() => host.to_string(),
+            _ => format!("{app}-{namespace}.{}", self.base_domain),
+        }
+    }
+
+    /// URL pública con la que se llega a un host.
+    pub fn url_for(&self, host: &str) -> String {
+        let default_port = matches!(
+            (self.url_scheme.as_str(), self.public_port),
+            (_, None) | ("http", Some(80)) | ("https", Some(443))
+        );
+        match self.public_port {
+            Some(port) if !default_port => format!("{}://{host}:{port}", self.url_scheme),
+            _ => format!("{}://{host}", self.url_scheme),
+        }
+    }
+}
+
+fn env_or(key: &str, default: &str) -> String {
+    std::env::var(key)
+        .ok()
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| default.to_string())
+}
+
+#[cfg(test)]
+pub(crate) fn test_config() -> Config {
+    Config {
+        base_domain: "localhost".into(),
+        ingress_class: None,
+        url_scheme: "http".into(),
+        public_port: Some(8080),
+        ingress_namespace: "traefik".into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn generates_host_when_not_requested() {
+        let cfg = test_config();
+        assert_eq!(cfg.host_for("web", "team-a", None), "web-team-a.localhost");
+        assert_eq!(
+            cfg.host_for("web", "team-a", Some("")),
+            "web-team-a.localhost"
+        );
+        assert_eq!(
+            cfg.host_for("web", "team-a", Some("mi.app.cl")),
+            "mi.app.cl"
+        );
+    }
+
+    #[test]
+    fn url_includes_only_non_default_ports() {
+        let mut cfg = test_config();
+        assert_eq!(cfg.url_for("a.localhost"), "http://a.localhost:8080");
+        cfg.public_port = Some(80);
+        assert_eq!(cfg.url_for("a.localhost"), "http://a.localhost");
+        cfg.public_port = None;
+        cfg.url_scheme = "https".into();
+        assert_eq!(cfg.url_for("a.cl"), "https://a.cl");
+    }
+}

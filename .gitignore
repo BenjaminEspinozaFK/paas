@@ -1,0 +1,4 @@
+/server/target
+# Credenciales del cluster local (las genera `make cluster`)
+/.kube/
+/target

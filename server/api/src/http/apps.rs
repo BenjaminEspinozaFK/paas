@@ -1,0 +1,133 @@
+//! Apps: CRUD en JSON y dos streams Server-Sent Events (estado y logs).
+
+use std::convert::Infallible;
+use std::time::Duration;
+
+use axum::Json;
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
+use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::{IntoResponse, Response};
+use futures::{Stream, StreamExt, stream};
+use serde::Serialize;
+
+use crate::domain::{AppEvent, AppView, User};
+use crate::error::AppResult;
+use crate::services::apps::{self, CreateApp, UpdateApp};
+use crate::state::AppState;
+
+type ProjectPath = Path<(String, String)>;
+type AppPath = Path<(String, String, String)>;
+
+pub async fn list(
+    State(state): State<AppState>,
+    user: User,
+    Path((org, project)): ProjectPath,
+) -> AppResult<Json<Vec<AppView>>> {
+    Ok(Json(apps::list(&state, &user, &org, &project).await?))
+}
+
+pub async fn get(
+    State(state): State<AppState>,
+    user: User,
+    Path((org, project, app)): AppPath,
+) -> AppResult<Json<AppView>> {
+    Ok(Json(apps::get(&state, &user, &org, &project, &app).await?))
+}
+
+pub async fn create(
+    State(state): State<AppState>,
+    user: User,
+    Path((org, project)): ProjectPath,
+    Json(input): Json<CreateApp>,
+) -> AppResult<(StatusCode, Json<AppView>)> {
+    let app = apps::create(&state, &user, &org, &project, input).await?;
+    Ok((StatusCode::CREATED, Json(app)))
+}
+
+pub async fn update(
+    State(state): State<AppState>,
+    user: User,
+    Path((org, project, app)): AppPath,
+    Json(input): Json<UpdateApp>,
+) -> AppResult<Json<AppView>> {
+    Ok(Json(
+        apps::update(&state, &user, &org, &project, &app, input).await?,
+    ))
+}
+
+pub async fn delete(
+    State(state): State<AppState>,
+    user: User,
+    Path((org, project, app)): AppPath,
+) -> AppResult<StatusCode> {
+    apps::delete(&state, &user, &org, &project, &app).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+// ---------- Server-Sent Events ----------
+
+/// Respuesta SSE con keep-alive (evita que proxies corten la conexión inactiva).
+fn sse(events: impl Stream<Item = Event> + Send + 'static) -> Response {
+    Sse::new(events.map(Ok::<_, Infallible>))
+        .keep_alive(KeepAlive::default())
+        .into_response()
+}
+
+/// Evento sin contenido. Lleva `data` igual, porque el navegador descarta
+/// los eventos SSE con datos vacíos.
+fn signal(name: &str) -> Event {
+    Event::default().event(name).data("{}")
+}
+
+fn json_event(name: &str, data: &impl Serialize) -> Option<Event> {
+    Event::default().event(name).json_data(data).ok()
+}
+
+/// Estado en vivo de todas las Apps del proyecto.
+///
+/// Eventos: `reset` (empieza la lista), `app` (alta o cambio), `deleted` (baja),
+/// `ready` (terminó la carga inicial).
+pub async fn events(
+    State(state): State<AppState>,
+    user: User,
+    Path((org, project)): ProjectPath,
+) -> AppResult<Response> {
+    let events = apps::watch(&state, &user, &org, &project).await?;
+    Ok(sse(events.filter_map(|event| async move {
+        match event {
+            AppEvent::Reset => Some(signal("reset")),
+            AppEvent::Upsert(app) => json_event("app", &app),
+            AppEvent::Deleted(name) => Some(Event::default().event("deleted").data(name)),
+            AppEvent::Ready => Some(signal("ready")),
+        }
+    })))
+}
+
+/// Logs en vivo de todas las réplicas de una App.
+///
+/// Eventos: `reset` (inicio), `log` ({pod, line}), `info` (mensaje del sistema).
+/// Cuando todas las réplicas terminan, el stream se cierra y el navegador
+/// reconecta solo (así se engancha a las réplicas nuevas tras un redeploy).
+pub async fn logs(
+    State(state): State<AppState>,
+    user: User,
+    Path((org, project, app)): AppPath,
+) -> AppResult<Response> {
+    let lines = apps::logs(&state, &user, &org, &project, &app).await?;
+
+    let mut header = vec![signal("reset")];
+    if lines.is_none() {
+        header.push(
+            Event::default()
+                .event("info")
+                .data("no running replicas yet"),
+        );
+    }
+    // `retry`: si se corta, el navegador reintenta a los 3 segundos.
+    let header = stream::iter(header.into_iter().map(|e| e.retry(Duration::from_secs(3))));
+    let lines = lines
+        .unwrap_or_else(|| stream::empty().boxed())
+        .filter_map(|line| async move { json_event("log", &line) });
+    Ok(sse(header.chain(lines)))
+}

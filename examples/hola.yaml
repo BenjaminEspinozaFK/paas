@@ -1,0 +1,14 @@
+# Una App mínima. Aplícala con `make demo` y ábrela en http://hola.localhost:8080
+apiVersion: paas.dev/v1alpha1
+kind: App
+metadata:
+  name: hola
+  namespace: default
+spec:
+  image: traefik/whoami:v1.11
+  port: 80
+  replicas: 2
+  host: hola.localhost   # opcional: si lo quitas se genera hola-default.localhost
+  env:
+    - name: WHOAMI_NAME
+      value: "desplegado por paas"

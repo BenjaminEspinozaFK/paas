@@ -1,0 +1,72 @@
+//! Mapa de URLs: qué handler atiende cada ruta.
+//!
+//! - `/api/v1/...`  API JSON (con sesión por cookie)
+//! - `/healthz`     chequeo de salud
+//! - todo lo demás  el frontend compilado (`client/build`), si existe
+
+use axum::Router;
+use axum::routing::{delete, get, post};
+use tower_http::services::{ServeDir, ServeFile};
+use tower_http::trace::TraceLayer;
+use tracing::{info, warn};
+
+use crate::error::AppError;
+use crate::http::{apps, auth, orgs, projects, users};
+use crate::state::AppState;
+
+const PROJECT: &str = "/orgs/{org}/projects/{project}";
+
+fn api() -> Router<AppState> {
+    Router::new()
+        // Sesión
+        .route("/auth/status", get(auth::status))
+        .route("/auth/setup", post(auth::setup))
+        .route("/auth/login", post(auth::login))
+        .route("/auth/logout", post(auth::logout))
+        // Usuarios (admin de plataforma)
+        .route("/users", get(users::list).post(users::create))
+        // Organizaciones y miembros
+        .route("/orgs", get(orgs::list).post(orgs::create))
+        .route("/orgs/{org}", get(orgs::get))
+        .route(
+            "/orgs/{org}/members",
+            get(orgs::members).put(orgs::set_member),
+        )
+        .route("/orgs/{org}/members/{user_id}", delete(orgs::remove_member))
+        // Proyectos
+        .route(
+            "/orgs/{org}/projects",
+            get(projects::list).post(projects::create),
+        )
+        .route(PROJECT, get(projects::get).delete(projects::delete))
+        // Apps
+        .route(
+            &format!("{PROJECT}/apps"),
+            get(apps::list).post(apps::create),
+        )
+        .route(
+            &format!("{PROJECT}/apps/{{app}}"),
+            get(apps::get).patch(apps::update).delete(apps::delete),
+        )
+        .route(&format!("{PROJECT}/events"), get(apps::events))
+        .route(&format!("{PROJECT}/apps/{{app}}/logs"), get(apps::logs))
+        // Rutas /api desconocidas responden 404 en JSON, no el index.html del frontend.
+        .fallback(|| async { AppError::NotFound("route") })
+}
+
+pub fn router(state: AppState) -> Router {
+    let web_dir = state.config.web_dir.clone();
+    let mut app = Router::new()
+        .route("/healthz", get(|| async { "ok" }))
+        .nest("/api/v1", api());
+
+    if web_dir.join("index.html").exists() {
+        info!(dir = %web_dir.display(), "sirviendo el frontend");
+        // SPA: cualquier ruta desconocida devuelve index.html y la resuelve el navegador.
+        let spa = ServeDir::new(&web_dir).fallback(ServeFile::new(web_dir.join("index.html")));
+        app = app.fallback_service(spa);
+    } else {
+        warn!(dir = %web_dir.display(), "frontend no compilado; solo API (compílalo con `make client`)");
+    }
+    app.layer(TraceLayer::new_for_http()).with_state(state)
+}

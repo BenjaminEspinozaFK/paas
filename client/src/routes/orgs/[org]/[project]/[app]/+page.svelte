@@ -1,0 +1,298 @@
+<script lang="ts">
+	import { goto } from '$app/navigation';
+	import { page } from '$app/state';
+	import { tick } from 'svelte';
+	import { api, projectPath } from '#lib/api/client.ts';
+	import EnvEditor from '#lib/components/EnvEditor.svelte';
+	import Modal from '#lib/components/Modal.svelte';
+	import StatusBadge from '#lib/components/StatusBadge.svelte';
+	import { i18n, t } from '#lib/i18n/index.svelte.ts';
+	import { LogStream, ProjectLive } from '#lib/stores/live.svelte.ts';
+	import { can, type AppView, type EnvVar, type Org } from '#lib/api/types.ts';
+
+	const orgSlug = $derived(page.params.org as string);
+	const projectSlug = $derived(page.params.project as string);
+	const appName = $derived(page.params.app as string);
+	const base = $derived(projectPath(orgSlug, projectSlug));
+	const appPath = $derived(`${base}/apps/${appName}`);
+
+	let org = $state<Org | null>(null);
+	let live = $state<ProjectLive | null>(null);
+	let logs = $state<LogStream | null>(null);
+
+	$effect(() => {
+		api.get<Org>(`/orgs/${orgSlug}`).then((o) => (org = o));
+		const stream = new ProjectLive(base);
+		const logStream = new LogStream(appPath);
+		stream.start();
+		logStream.start();
+		live = stream;
+		logs = logStream;
+		return () => {
+			stream.stop();
+			logStream.stop();
+		};
+	});
+
+	const app = $derived(live?.apps.find((a) => a.name === appName) ?? null);
+	const canEdit = $derived(can(org?.role, 'developer'));
+
+	// ---- Formulario de configuración (no se pisa con las actualizaciones en vivo) ----
+	let image = $state('');
+	let port = $state(0);
+	let env = $state<EnvVar[]>([]);
+	let formLoadedFor = $state<string | null>(null);
+	let saving = $state(false);
+	let saved = $state(false);
+	let formError = $state<string | null>(null);
+
+	function resetForm(a: AppView) {
+		image = a.image;
+		port = a.port;
+		env = a.env.map((v) => ({ ...v }));
+		formLoadedFor = a.name;
+	}
+
+	$effect(() => {
+		if (app && formLoadedFor !== app.name) resetForm(app);
+	});
+
+	const dirty = $derived(
+		!!app && (image !== app.image || port !== app.port || JSON.stringify(env) !== JSON.stringify(app.env))
+	);
+
+	async function save(e: SubmitEvent) {
+		e.preventDefault();
+		saving = true;
+		formError = null;
+		try {
+			const updated = await api.patch<AppView>(appPath, {
+				image,
+				port,
+				env: env.filter((v) => v.name.trim())
+			});
+			live?.upsert(updated);
+			resetForm(updated);
+			saved = true;
+			setTimeout(() => (saved = false), 2500);
+		} catch (err) {
+			formError = i18n.error(err);
+		} finally {
+			saving = false;
+		}
+	}
+
+	// ---- Escalado ----
+	let scaleError = $state<string | null>(null);
+	async function scale(replicas: number) {
+		scaleError = null;
+		try {
+			live?.upsert(await api.patch<AppView>(appPath, { replicas }));
+		} catch (err) {
+			scaleError = i18n.error(err);
+		}
+	}
+
+	// ---- Logs ----
+	let follow = $state(true);
+	let logBox = $state<HTMLDivElement>();
+	$effect(() => {
+		// Al llegar líneas nuevas, bajamos al final si "Seguir" está activo.
+		if (logs?.lines.length && follow) tick().then(() => logBox?.scrollTo({ top: logBox.scrollHeight }));
+	});
+	const podColors = ['text-sky-400', 'text-violet-400', 'text-amber-400', 'text-emerald-400', 'text-pink-400'];
+	const podNames = $derived([...new Set(logs?.lines.map((l) => l.pod) ?? [])]);
+	const podColor = (pod: string) => podColors[podNames.indexOf(pod) % podColors.length];
+	const shortPod = (pod: string) => pod.split('-').pop();
+
+	// ---- Eliminar ----
+	let deleting = $state(false);
+	let confirmText = $state('');
+	let deleteError = $state<string | null>(null);
+	async function deleteApp() {
+		deleteError = null;
+		try {
+			await api.del(appPath);
+			await goto(`/orgs/${orgSlug}/${projectSlug}`);
+		} catch (err) {
+			deleteError = i18n.error(err);
+		}
+	}
+</script>
+
+{#if !live?.loaded}
+	<div class="h-40 animate-pulse rounded-xl bg-zinc-100"></div>
+{:else if !app}
+	<div class="card p-8 text-center">
+		<p class="text-zinc-600">{t('app.notFound')}</p>
+		<a class="btn-secondary mt-4" href="/orgs/{orgSlug}/{projectSlug}">{t('common.back')}</a>
+	</div>
+{:else}
+	<!-- Encabezado -->
+	<div class="mb-6 flex flex-wrap items-start justify-between gap-4">
+		<div class="min-w-0">
+			<div class="flex items-center gap-3">
+				<h1 class="truncate text-2xl font-semibold tracking-tight">{app.name}</h1>
+				<StatusBadge phase={app.phase} size="md" />
+			</div>
+			<p class="mt-1 truncate font-mono text-sm text-zinc-500">{app.image}</p>
+		</div>
+		{#if app.url && app.phase !== 'Stopped'}
+			<a class="btn-primary" href={app.url} target="_blank" rel="noopener noreferrer">
+				{t('app.open')}
+				<svg class="size-4" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor">
+					<path stroke-linecap="round" stroke-linejoin="round" d="M13.5 6H5.25A2.25 2.25 0 0 0 3 8.25v10.5A2.25 2.25 0 0 0 5.25 21h10.5A2.25 2.25 0 0 0 18 18.75V10.5m-10.5 6L21 3m0 0h-5.25M21 3v5.25" />
+				</svg>
+			</a>
+		{/if}
+	</div>
+
+	<!-- Avisos de estado -->
+	{#if app.phase === 'Failed' && app.message}
+		<div class="mb-6 alert-error">{app.message}</div>
+	{:else if app.phase === 'Stopped'}
+		<div class="mb-6 rounded-lg border border-zinc-200 bg-zinc-100 px-3 py-2 text-sm text-zinc-600">{t('app.stoppedHint')}</div>
+	{:else if app.phase === 'Pending'}
+		<div class="mb-6 rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-sm text-sky-700">{t('app.pendingHint')}</div>
+	{/if}
+
+	<!-- Tarjetas de resumen -->
+	<div class="mb-6 grid gap-4 md:grid-cols-3">
+		<div class="card p-5">
+			<div class="text-xs font-medium tracking-wide text-zinc-500 uppercase">{t('app.url')}</div>
+			{#if app.url}
+				<a href={app.url} target="_blank" rel="noopener noreferrer" class="mt-2 block truncate text-sm font-medium text-brand-700 hover:underline">
+					{app.url.replace(/^https?:\/\//, '')}
+				</a>
+			{:else}
+				<div class="mt-2 text-sm text-zinc-400">—</div>
+			{/if}
+			<div class="mt-1 text-xs text-zinc-500">{t('common.created', { when: i18n.ago(app.createdAt) })}</div>
+		</div>
+
+		<div class="card p-5">
+			<div class="text-xs font-medium tracking-wide text-zinc-500 uppercase">{t('app.replicas')}</div>
+			<div class="mt-2 flex items-center justify-between gap-3">
+				<div class="text-2xl font-semibold tabular-nums">
+					{app.readyReplicas}<span class="text-base font-normal text-zinc-400"> / {app.replicas}</span>
+				</div>
+				{#if canEdit}
+					<div class="flex items-center rounded-lg border border-zinc-200">
+						<button class="px-3 py-1.5 text-zinc-600 hover:bg-zinc-50 disabled:opacity-30" disabled={app.replicas <= 0} onclick={() => scale(app.replicas - 1)} aria-label="-1">−</button>
+						<span class="border-x border-zinc-200 px-3 py-1.5 text-sm tabular-nums">{app.replicas}</span>
+						<button class="px-3 py-1.5 text-zinc-600 hover:bg-zinc-50 disabled:opacity-30" disabled={app.replicas >= 20} onclick={() => scale(app.replicas + 1)} aria-label="+1">+</button>
+					</div>
+				{/if}
+			</div>
+			<!-- Barra de réplicas listas -->
+			<div class="mt-3 flex gap-1">
+				{#each Array.from({ length: Math.max(app.replicas, 1) }, (_, i) => i) as i (i)}
+					<div class="h-1.5 flex-1 rounded-full {app.replicas === 0 ? 'bg-zinc-200' : i < app.readyReplicas ? 'bg-emerald-500' : 'bg-amber-300'}"></div>
+				{/each}
+			</div>
+			{#if scaleError}<p class="mt-2 text-xs text-red-600">{scaleError}</p>{/if}
+		</div>
+
+		<div class="card p-5">
+			<div class="text-xs font-medium tracking-wide text-zinc-500 uppercase">{t('app.status')}</div>
+			<div class="mt-2 flex items-center justify-between gap-3">
+				<StatusBadge phase={app.phase} />
+				{#if canEdit}
+					{#if app.replicas === 0}
+						<button class="btn-secondary py-1.5" onclick={() => scale(1)}>▶ {t('app.start')}</button>
+					{:else}
+						<button class="btn-secondary py-1.5" onclick={() => scale(0)}>■ {t('app.stop')}</button>
+					{/if}
+				{/if}
+			</div>
+			<div class="mt-2 truncate text-xs text-zinc-500">{app.message ?? ' '}</div>
+		</div>
+	</div>
+
+	<!-- Logs -->
+	<section class="mb-6 overflow-hidden rounded-xl border border-zinc-800 bg-zinc-950 shadow-sm">
+		<div class="flex items-center justify-between border-b border-zinc-800 px-4 py-2.5">
+			<div class="flex items-center gap-2 text-sm font-medium text-zinc-200">
+				<span class="size-2 rounded-full {logs?.lines.length ? 'bg-emerald-400' : 'bg-zinc-600'}"></span>
+				{t('app.logs')}
+			</div>
+			<div class="flex items-center gap-3 text-xs text-zinc-400">
+				<label class="flex cursor-pointer items-center gap-1.5">
+					<input type="checkbox" class="accent-brand-500" bind:checked={follow} />
+					{t('app.logsFollow')}
+				</label>
+				<button class="hover:text-zinc-100" onclick={() => logs?.clear()}>{t('app.logsClear')}</button>
+			</div>
+		</div>
+		<div bind:this={logBox} class="h-80 overflow-y-auto px-4 py-3 font-mono text-xs leading-relaxed">
+			{#each logs?.lines ?? [] as l (l.id)}
+				<div class="flex gap-3 whitespace-pre-wrap break-all text-zinc-300 hover:bg-white/5">
+					<span class="shrink-0 select-none {podColor(l.pod)}" title={l.pod}>{shortPod(l.pod)}</span>
+					<span>{l.line}</span>
+				</div>
+			{:else}
+				<div class="text-zinc-500">{logs?.info ? t('app.logsNoReplicas') : t('app.logsWaiting')}</div>
+			{/each}
+		</div>
+	</section>
+
+	<!-- Configuración -->
+	<form class="card mb-6" onsubmit={save}>
+		<div class="border-b border-zinc-100 px-5 py-4">
+			<h2 class="font-semibold">{t('app.config')}</h2>
+		</div>
+		<div class="space-y-5 px-5 py-5">
+			<div class="grid gap-4 sm:grid-cols-[1fr_140px]">
+				<div>
+					<label class="label" for="image">{t('app.image')}</label>
+					<input id="image" class="input font-mono" bind:value={image} disabled={!canEdit} required spellcheck="false" />
+				</div>
+				<div>
+					<label class="label" for="port">{t('app.port')}</label>
+					<input id="port" class="input" type="number" min="1" max="65535" bind:value={port} disabled={!canEdit} required />
+				</div>
+			</div>
+			<div>
+				<span class="label">{t('app.env')}</span>
+				<EnvEditor bind:env disabled={!canEdit} />
+			</div>
+			{#if formError}<p class="alert-error">{formError}</p>{/if}
+		</div>
+		{#if canEdit}
+			<div class="flex items-center justify-end gap-3 rounded-b-xl border-t border-zinc-100 bg-zinc-50/60 px-5 py-3">
+				{#if saved}<span class="text-sm text-emerald-600">✓ {t('app.saved')}</span>{/if}
+				{#if dirty}
+					<button type="button" class="btn-ghost" onclick={() => app && resetForm(app)}>{t('common.cancel')}</button>
+				{/if}
+				<button class="btn-primary" disabled={!dirty || saving}>{saving ? t('common.saving') : t('common.save')}</button>
+			</div>
+		{/if}
+	</form>
+
+	<!-- Zona de peligro -->
+	{#if canEdit}
+		<section class="rounded-xl border border-red-200 bg-white">
+			<div class="flex flex-wrap items-center justify-between gap-4 px-5 py-4">
+				<div>
+					<h2 class="font-semibold text-red-700">{t('app.danger')}</h2>
+					<p class="text-sm text-zinc-500">{t('app.deleteWarning')}</p>
+				</div>
+				<button class="btn-danger" onclick={() => ((deleting = true), (confirmText = ''))}>{t('app.delete')}</button>
+			</div>
+		</section>
+	{/if}
+{/if}
+
+<Modal bind:open={deleting} title={t('app.delete')} description={t('app.deleteWarning')}>
+	<div class="space-y-4">
+		<div>
+			<label class="label" for="confirm-app">{t('common.confirmDelete', { name: appName })}</label>
+			<input id="confirm-app" class="input font-mono" bind:value={confirmText} autocomplete="off" />
+		</div>
+		{#if deleteError}<p class="alert-error">{deleteError}</p>{/if}
+		<div class="flex justify-end gap-2">
+			<button class="btn-secondary" onclick={() => (deleting = false)}>{t('common.cancel')}</button>
+			<button class="btn-danger" disabled={confirmText !== appName} onclick={deleteApp}>{t('common.delete')}</button>
+		</div>
+	</div>
+</Modal>

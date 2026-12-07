@@ -1,0 +1,17 @@
+# Configuración de `cargo audit` (ejecutar con `make audit`).
+# Cada excepción explica por qué no afecta a paas. Revisarlas al actualizar dependencias.
+
+[advisories]
+ignore = [
+    # rsa (Marvin Attack). Lo trae el driver MySQL de sqlx, que paas NO compila:
+    # sqlx 0.8 lista todos sus drivers en Cargo.lock aunque no se usen.
+    # Comprobar con: cargo tree -i rsa  →  "nothing to print"
+    "RUSTSEC-2023-0071",
+    # libsqlite3-sys (CVE de SQLite). Mismo caso: driver SQLite de sqlx, no compilado.
+    # Comprobar con: cargo tree -i libsqlite3-sys  →  "nothing to print"
+    "RUSTSEC-2026-0459",
+    # unsafe-libyaml sin mantenimiento (vía serde_yaml). Solo se usa en
+    # `paas-operator crd` para ESCRIBIR el YAML de nuestro propio CRD; nunca
+    # lee YAML de terceros. Pendiente: reemplazarlo por un crate mantenido.
+    "RUSTSEC-2024-0449",
+]

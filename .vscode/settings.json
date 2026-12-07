@@ -1,0 +1,4 @@
+{
+	// El workspace de Rust vive en server/ (no en la raíz).
+	"rust-analyzer.linkedProjects": ["server/Cargo.toml"]
+}
