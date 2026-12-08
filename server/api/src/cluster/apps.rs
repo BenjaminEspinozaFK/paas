@@ -1,5 +1,8 @@
 //! Recursos `App` dentro del namespace de un proyecto, más sus streams en vivo.
 
+use std::collections::HashSet;
+use std::sync::Arc;
+
 use futures::stream::BoxStream;
 use futures::{AsyncBufReadExt, StreamExt, stream};
 use k8s_openapi::api::core::v1::Pod;
@@ -8,9 +11,10 @@ use kube::runtime::watcher;
 use kube::{Api, Client, ResourceExt};
 use paas_core::{App, INSTANCE_LABEL};
 use serde_json::Value;
+use tokio::sync::{Mutex, mpsc};
 use tracing::warn;
 
-use crate::domain::{AppEvent, AppView, LogLine};
+use crate::domain::{AppEvent, AppView, LogEvent};
 
 fn api(client: &Client, namespace: &str) -> Api<App> {
     Api::namespaced(client.clone(), namespace)
@@ -84,40 +88,180 @@ pub fn watch(client: &Client, namespace: &str) -> BoxStream<'static, AppEvent> {
         .boxed()
 }
 
-/// Logs en vivo de todas las réplicas de una App, mezclados.
-/// Devuelve `None` si todavía no hay réplicas de las que leer.
-pub async fn logs(
-    client: &Client,
-    namespace: &str,
-    app: &str,
-) -> kube::Result<Option<BoxStream<'static, LogLine>>> {
+/// Logs en vivo de todas las réplicas de una App.
+///
+/// Observa los pods de la App y abre un stream de logs por cada contenedor
+/// que empieza a correr, así se suman solas las réplicas nuevas (al escalar,
+/// redesplegar o reiniciar). Todo termina cuando quien escucha se desconecta.
+pub fn logs(client: &Client, namespace: &str, app: &str) -> BoxStream<'static, LogEvent> {
     let pods: Api<Pod> = Api::namespaced(client.clone(), namespace);
-    let list = pods
-        .list(&ListParams::default().labels(&format!("{INSTANCE_LABEL}={app}")))
-        .await?;
+    let selector = format!("{INSTANCE_LABEL}={app}");
+    let (tx, rx) = mpsc::channel::<LogEvent>(512);
 
+    tokio::spawn(async move {
+        // Contenedores con stream abierto, por "pod#reinicios": si el contenedor
+        // se reinicia dentro del mismo pod, se abre un stream nuevo.
+        let streaming = Arc::new(Mutex::new(HashSet::<String>::new()));
+        let mut initial_load = true;
+        let mut events =
+            watcher(pods.clone(), watcher::Config::default().labels(&selector)).boxed();
+
+        loop {
+            let event = tokio::select! {
+                _ = tx.closed() => break,
+                event = events.next() => match event {
+                    Some(Ok(event)) => event,
+                    Some(Err(e)) => {
+                        warn!(error = %e, "pod watch error");
+                        continue;
+                    }
+                    None => break,
+                },
+            };
+            let pod = match event {
+                watcher::Event::Init => continue,
+                watcher::Event::InitDone => {
+                    initial_load = false;
+                    if streaming.lock().await.is_empty() {
+                        let _ = tx.send(LogEvent::NoReplicas).await;
+                    }
+                    continue;
+                }
+                watcher::Event::InitApply(pod) | watcher::Event::Apply(pod) => pod,
+                watcher::Event::Delete(_) => continue,
+            };
+            let name = pod.name_any();
+            // Si el contenedor se cayó antes, lo que imprimió antes de morir es lo
+            // que explica la falla: mostramos su último intento (una vez por caída),
+            // antes que las líneas del intento actual.
+            if let Some(restarts) = crashed_before(&pod) {
+                let key = format!("{name}#previous{restarts}");
+                if streaming.lock().await.insert(key) {
+                    previous_attempt(&pods, &name, &tx).await;
+                }
+            }
+            let Some(restarts) = running_app_container(&pod) else {
+                continue;
+            };
+            let key = format!("{name}#{restarts}");
+            if !streaming.lock().await.insert(key.clone()) {
+                continue;
+            }
+            // Réplicas que ya corrían: últimas 200 líneas. Nuevas: desde el inicio.
+            let params = LogParams {
+                follow: true,
+                tail_lines: initial_load.then_some(200),
+                container: Some(APP_CONTAINER.into()),
+                ..Default::default()
+            };
+            if !initial_load {
+                let _ = tx.send(LogEvent::PodStarted(name.clone())).await;
+            }
+            tokio::spawn(stream_container(
+                pods.clone(),
+                name,
+                params,
+                tx.clone(),
+                Arc::clone(&streaming),
+                key,
+            ));
+        }
+    });
+
+    stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|e| (e, rx)) }).boxed()
+}
+
+/// Nombre del contenedor de la App dentro del pod (lo define el operator).
+const APP_CONTAINER: &str = "app";
+
+/// Reinicios del contenedor de la App, si está corriendo ahora.
+fn running_app_container(pod: &Pod) -> Option<i32> {
+    pod.status
+        .as_ref()?
+        .container_statuses
+        .iter()
+        .flatten()
+        .find(|c| c.name == APP_CONTAINER && c.state.as_ref().is_some_and(|s| s.running.is_some()))
+        .map(|c| c.restart_count)
+}
+
+/// Reinicios del contenedor de la App, si alguna vez se cayó.
+fn crashed_before(pod: &Pod) -> Option<i32> {
+    pod.status
+        .as_ref()?
+        .container_statuses
+        .iter()
+        .flatten()
+        .find(|c| {
+            c.name == APP_CONTAINER
+                && c.restart_count > 0
+                && c.last_state
+                    .as_ref()
+                    .is_some_and(|s| s.terminated.is_some())
+        })
+        .map(|c| c.restart_count)
+}
+
+/// Envía las últimas líneas del intento anterior de un contenedor caído.
+async fn previous_attempt(pods: &Api<Pod>, pod: &str, tx: &mpsc::Sender<LogEvent>) {
     let params = LogParams {
-        follow: true,
+        previous: true,
         tail_lines: Some(200),
-        container: Some("app".into()),
+        container: Some(APP_CONTAINER.into()),
         ..Default::default()
     };
-    let mut streams = Vec::new();
-    for pod in list.items {
-        let name = pod.name_any();
-        match pods.log_stream(&name, &params).await {
-            Ok(reader) => streams.push(
-                reader
-                    .lines()
-                    .filter_map(move |line| {
-                        let pod = name.clone();
-                        async move { line.ok().map(|line| LogLine { pod, line }) }
-                    })
-                    .boxed(),
-            ),
-            // Réplica aún arrancando (ContainerCreating, etc.): la omitimos.
-            Err(e) => warn!(pod = %name, error = %e, "cannot stream logs"),
+    match pods.logs(pod, &params).await {
+        Ok(text) => {
+            if tx
+                .send(LogEvent::PreviousAttempt(pod.to_string()))
+                .await
+                .is_err()
+            {
+                return;
+            }
+            for line in text.lines() {
+                let event = LogEvent::Line {
+                    pod: pod.to_string(),
+                    line: line.to_string(),
+                };
+                if tx.send(event).await.is_err() {
+                    return;
+                }
+            }
         }
+        Err(e) => warn!(pod = %pod, error = %e, "cannot read previous logs"),
     }
-    Ok((!streams.is_empty()).then(|| stream::select_all(streams).boxed()))
+}
+
+/// Copia las líneas de un contenedor al canal hasta que termine o nadie escuche.
+async fn stream_container(
+    pods: Api<Pod>,
+    pod: String,
+    params: LogParams,
+    tx: mpsc::Sender<LogEvent>,
+    streaming: Arc<Mutex<HashSet<String>>>,
+    key: String,
+) {
+    match pods.log_stream(&pod, &params).await {
+        Ok(reader) => {
+            let mut lines = reader.lines();
+            loop {
+                tokio::select! {
+                    _ = tx.closed() => return,
+                    line = lines.next() => match line {
+                        Some(Ok(line)) => {
+                            let event = LogEvent::Line { pod: pod.clone(), line };
+                            if tx.send(event).await.is_err() {
+                                return;
+                            }
+                        }
+                        Some(Err(_)) | None => break,
+                    },
+                }
+            }
+            let _ = tx.send(LogEvent::PodEnded(pod)).await;
+        }
+        Err(e) => warn!(pod = %pod, error = %e, "cannot stream logs"),
+    }
+    streaming.lock().await.remove(&key);
 }

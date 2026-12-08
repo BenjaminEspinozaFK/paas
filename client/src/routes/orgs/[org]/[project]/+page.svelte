@@ -159,7 +159,13 @@
 						</div>
 						<div class="min-w-0">
 							<div class="truncate font-semibold group-hover:text-brand-700">{app.name}</div>
-							<div class="truncate font-mono text-xs text-zinc-500">{app.image}</div>
+							{#if app.issue}
+								<div class="truncate text-xs font-medium text-red-600">
+									{t(`issue.${app.issue}` as const, { port: app.port })}
+								</div>
+							{:else}
+								<div class="truncate font-mono text-xs text-zinc-500">{app.image}</div>
+							{/if}
 						</div>
 					</div>
 					<div class="hidden w-56 truncate text-sm md:block">

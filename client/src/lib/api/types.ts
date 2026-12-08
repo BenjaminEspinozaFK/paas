@@ -3,6 +3,16 @@
 export type Role = 'viewer' | 'developer' | 'admin' | 'owner';
 export type Phase = 'Pending' | 'Deploying' | 'Running' | 'Stopped' | 'Failed';
 
+/** Problemas que el operator reconoce (ver server/operator/src/diagnose.rs). */
+export type AppIssue =
+	| 'ImagePullFailed'
+	| 'CrashLooping'
+	| 'OutOfMemory'
+	| 'PortNotListening'
+	| 'ConfigError'
+	| 'Unschedulable'
+	| 'DeployTimeout';
+
 export interface User {
 	id: string;
 	email: string;
@@ -57,7 +67,9 @@ export interface AppView {
 	host: string | null;
 	phase: Phase;
 	url: string | null;
+	issue: AppIssue | null;
 	message: string | null;
+	restarts: number;
 	createdAt: string | null;
 }
 

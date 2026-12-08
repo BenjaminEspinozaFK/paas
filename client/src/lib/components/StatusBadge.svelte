@@ -15,7 +15,7 @@
 </script>
 
 <span
-	class="inline-flex items-center gap-1.5 rounded-full font-medium ring-1 ring-inset {s.badge}
+	class="inline-flex items-center gap-1.5 rounded-full font-medium whitespace-nowrap ring-1 ring-inset {s.badge}
 		{size === 'md' ? 'px-3 py-1 text-sm' : 'px-2 py-0.5 text-xs'}"
 >
 	<span class="relative flex size-2">

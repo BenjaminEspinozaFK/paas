@@ -50,6 +50,10 @@ fn api() -> Router<AppState> {
         )
         .route(&format!("{PROJECT}/events"), get(apps::events))
         .route(&format!("{PROJECT}/apps/{{app}}/logs"), get(apps::logs))
+        .route(
+            &format!("{PROJECT}/apps/{{app}}/restart"),
+            post(apps::restart),
+        )
         // Rutas /api desconocidas responden 404 en JSON, no el index.html del frontend.
         .fallback(|| async { AppError::NotFound("route") })
 }

@@ -6,6 +6,7 @@
 
 mod config;
 mod controller;
+mod diagnose;
 mod resources;
 mod status;
 

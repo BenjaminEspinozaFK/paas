@@ -23,6 +23,8 @@ use crate::config::Config;
 
 /// Nombre del puerto, compartido por el contenedor, el Service y el Ingress.
 const PORT_NAME: &str = "http";
+/// Anotación de la plantilla del pod que dispara un reinicio.
+pub const RESTARTED_AT_ANNOTATION: &str = "paas.dev/restartedAt";
 /// Puerto del Service: siempre 80, apunte a donde apunte el contenedor.
 const SERVICE_PORT: i32 = 80;
 
@@ -83,6 +85,11 @@ pub fn deployment(app: &App, name: &str, namespace: &str, owner: &OwnerReference
             template: PodTemplateSpec {
                 metadata: Some(ObjectMeta {
                     labels: Some(labels),
+                    // Cambiar esta anotación hace que Kubernetes reemplace las
+                    // réplicas una a una (igual que `kubectl rollout restart`).
+                    annotations: app.spec.restarted_at.as_ref().map(|at| {
+                        BTreeMap::from([(RESTARTED_AT_ANNOTATION.to_string(), at.clone())])
+                    }),
                     ..Default::default()
                 }),
                 spec: Some(PodSpec {
@@ -227,6 +234,7 @@ mod tests {
                     value: "prod".into(),
                 }],
                 host: None,
+                restarted_at: None,
             },
         )
     }
@@ -287,5 +295,30 @@ mod tests {
             .match_labels
             .unwrap();
         assert_eq!(ns["kubernetes.io/metadata.name"], "traefik");
+    }
+
+    #[test]
+    fn restart_sets_pod_template_annotation() {
+        let mut a = app();
+        assert!(
+            deployment(&a, "web", "team-a", &owner())
+                .spec
+                .unwrap()
+                .template
+                .metadata
+                .unwrap()
+                .annotations
+                .is_none()
+        );
+        a.spec.restarted_at = Some("2026-12-08T10:00:00Z".into());
+        let annotations = deployment(&a, "web", "team-a", &owner())
+            .spec
+            .unwrap()
+            .template
+            .metadata
+            .unwrap()
+            .annotations
+            .unwrap();
+        assert_eq!(annotations[RESTARTED_AT_ANNOTATION], "2026-12-08T10:00:00Z");
     }
 }
