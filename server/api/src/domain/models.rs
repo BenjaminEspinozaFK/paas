@@ -1,7 +1,7 @@
 //! Modelos del dominio. También definen la forma del JSON que ve el frontend
 //! (`camelCase`), así que cambiar un campo aquí es cambiar el contrato de la API.
 
-use paas_core::{App, AppPhase, EnvVar};
+use paas_core::{App, AppIssue, AppPhase, EnvVar};
 use serde::Serialize;
 use time::OffsetDateTime;
 use uuid::Uuid;
@@ -95,7 +95,10 @@ pub struct AppView {
     pub host: Option<String>,
     pub phase: AppPhase,
     pub url: Option<String>,
+    /// Problema detectado por el operator (la UI lo explica).
+    pub issue: Option<AppIssue>,
     pub message: Option<String>,
+    pub restarts: i32,
     /// RFC 3339.
     pub created_at: Option<String>,
 }
@@ -127,7 +130,9 @@ impl From<&App> for AppView {
             // Sin status todavía = el operator aún no la procesa.
             phase: status.phase.unwrap_or(AppPhase::Pending),
             url: status.url,
+            issue: status.issue,
             message: status.message,
+            restarts: status.restarts,
             created_at: app
                 .metadata
                 .creation_timestamp
@@ -150,9 +155,17 @@ pub enum AppEvent {
     Ready,
 }
 
-/// Línea de log de una réplica.
-#[derive(Debug, Serialize)]
-pub struct LogLine {
-    pub pod: String,
-    pub line: String,
+/// Evento del stream de logs de una App.
+#[derive(Debug)]
+pub enum LogEvent {
+    /// Una línea escrita por una réplica.
+    Line { pod: String, line: String },
+    /// Empezó a correr una réplica nueva (o un contenedor reiniciado).
+    PodStarted(String),
+    /// Una réplica dejó de producir logs (terminó o se reinicia).
+    PodEnded(String),
+    /// Siguen las líneas del último intento de un contenedor que se cayó.
+    PreviousAttempt(String),
+    /// Terminó la carga inicial y no hay ninguna réplica corriendo.
+    NoReplicas,
 }

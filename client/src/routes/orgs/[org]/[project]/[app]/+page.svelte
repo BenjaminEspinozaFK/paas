@@ -93,6 +93,28 @@
 		}
 	}
 
+	// ---- Reinicio ----
+	let restarting = $state(false);
+	async function restart() {
+		scaleError = null;
+		restarting = true;
+		try {
+			live?.upsert(await api.post<AppView>(`${appPath}/restart`));
+		} catch (err) {
+			scaleError = i18n.error(err);
+		} finally {
+			// La UI se actualiza en vivo; esto solo evita doble clic.
+			setTimeout(() => (restarting = false), 3000);
+		}
+	}
+
+	// Lleva al campo que hay que corregir (acciones del diagnóstico).
+	function focusField(id: string) {
+		const el = document.getElementById(id);
+		el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+		el?.focus({ preventScroll: true });
+	}
+
 	// ---- Logs ----
 	let follow = $state(true);
 	let logBox = $state<HTMLDivElement>();
@@ -104,6 +126,11 @@
 	const podNames = $derived([...new Set(logs?.lines.map((l) => l.pod) ?? [])]);
 	const podColor = (pod: string) => podColors[podNames.indexOf(pod) % podColors.length];
 	const shortPod = (pod: string) => pod.split('-').pop();
+	const markerStyle = {
+		started: { icon: '▲', color: 'text-emerald-400/80', text: 'app.logsPodStarted' },
+		ended: { icon: '▼', color: 'text-zinc-500', text: 'app.logsPodEnded' },
+		previous: { icon: '✕', color: 'text-red-400/90', text: 'app.logsPodPrevious' }
+	} as const;
 
 	// ---- Eliminar ----
 	let deleting = $state(false);
@@ -147,9 +174,37 @@
 		{/if}
 	</div>
 
-	<!-- Avisos de estado -->
-	{#if app.phase === 'Failed' && app.message}
-		<div class="mb-6 alert-error">{app.message}</div>
+	<!-- Diagnóstico y avisos de estado -->
+	{#if app.issue}
+		<div class="mb-6 overflow-hidden rounded-xl border border-red-200 bg-red-50/60">
+			<div class="flex gap-3 px-5 py-4">
+				<svg class="mt-0.5 size-5 shrink-0 text-red-600" fill="none" viewBox="0 0 24 24" stroke-width="1.8" stroke="currentColor">
+					<path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126ZM12 15.75h.007v.008H12v-.008Z" />
+				</svg>
+				<div class="min-w-0 flex-1">
+					<h2 class="font-semibold text-red-800">{t(`issue.${app.issue}` as const, { port: app.port })}</h2>
+					<p class="mt-1 text-sm text-red-700/90">{t(`issue.${app.issue}.hint` as const)}</p>
+					<div class="mt-3 flex flex-wrap gap-2">
+						{#if canEdit && app.issue === 'PortNotListening'}
+							<button class="btn-secondary py-1.5" onclick={() => focusField('port')}>{t('app.fixPort')}</button>
+						{:else if canEdit && app.issue === 'ImagePullFailed'}
+							<button class="btn-secondary py-1.5" onclick={() => focusField('image')}>{t('app.fixImage')}</button>
+						{/if}
+						{#if app.issue !== 'ImagePullFailed'}
+							<button class="btn-ghost py-1.5" onclick={() => document.getElementById('logs')?.scrollIntoView({ behavior: 'smooth' })}>
+								{t('app.seeLogs')} ↓
+							</button>
+						{/if}
+					</div>
+					{#if app.message}
+						<details class="mt-3 text-xs text-red-800/80">
+							<summary class="cursor-pointer select-none">{t('app.technicalDetail')}</summary>
+							<p class="mt-1 font-mono break-all">{app.message}</p>
+						</details>
+					{/if}
+				</div>
+			</div>
+		</div>
 	{:else if app.phase === 'Stopped'}
 		<div class="mb-6 rounded-lg border border-zinc-200 bg-zinc-100 px-3 py-2 text-sm text-zinc-600">{t('app.stoppedHint')}</div>
 	{:else if app.phase === 'Pending'}
@@ -197,20 +252,28 @@
 			<div class="text-xs font-medium tracking-wide text-zinc-500 uppercase">{t('app.status')}</div>
 			<div class="mt-2 flex items-center justify-between gap-3">
 				<StatusBadge phase={app.phase} />
-				{#if canEdit}
-					{#if app.replicas === 0}
-						<button class="btn-secondary py-1.5" onclick={() => scale(1)}>▶ {t('app.start')}</button>
-					{:else}
-						<button class="btn-secondary py-1.5" onclick={() => scale(0)}>■ {t('app.stop')}</button>
-					{/if}
+				{#if app.restarts > 0}
+					<span class="text-xs text-zinc-500">{t('app.restarts', { count: app.restarts })}</span>
 				{/if}
 			</div>
-			<div class="mt-2 truncate text-xs text-zinc-500">{app.message ?? ' '}</div>
+			{#if canEdit}
+				<div class="mt-3 flex gap-2">
+					{#if app.replicas === 0}
+						<button class="btn-secondary flex-1 py-1.5" onclick={() => scale(1)}>▶ {t('app.start')}</button>
+					{:else}
+						<button class="btn-secondary flex-1 py-1.5" onclick={restart} disabled={restarting} title={t('app.restartHint')}>
+							↻ {restarting ? t('app.restarting') : t('app.restart')}
+						</button>
+						<button class="btn-secondary flex-1 py-1.5" onclick={() => scale(0)}>■ {t('app.stop')}</button>
+					{/if}
+				</div>
+			{/if}
+
 		</div>
 	</div>
 
 	<!-- Logs -->
-	<section class="mb-6 overflow-hidden rounded-xl border border-zinc-800 bg-zinc-950 shadow-sm">
+	<section id="logs" class="mb-6 scroll-mt-20 overflow-hidden rounded-xl border border-zinc-800 bg-zinc-950 shadow-sm">
 		<div class="flex items-center justify-between border-b border-zinc-800 px-4 py-2.5">
 			<div class="flex items-center gap-2 text-sm font-medium text-zinc-200">
 				<span class="size-2 rounded-full {logs?.lines.length ? 'bg-emerald-400' : 'bg-zinc-600'}"></span>
@@ -226,10 +289,21 @@
 		</div>
 		<div bind:this={logBox} class="h-80 overflow-y-auto px-4 py-3 font-mono text-xs leading-relaxed">
 			{#each logs?.lines ?? [] as l (l.id)}
-				<div class="flex gap-3 whitespace-pre-wrap break-all text-zinc-300 hover:bg-white/5">
-					<span class="shrink-0 select-none {podColor(l.pod)}" title={l.pod}>{shortPod(l.pod)}</span>
-					<span>{l.line}</span>
-				</div>
+				{#if l.system}
+					<div class="my-1 flex items-center gap-2 text-[11px] text-zinc-500 select-none">
+						<span class="h-px flex-1 bg-zinc-800"></span>
+						<span class={markerStyle[l.system].color}>
+							{markerStyle[l.system].icon}
+							{t(markerStyle[l.system].text, { pod: shortPod(l.pod) ?? l.pod })}
+						</span>
+						<span class="h-px flex-1 bg-zinc-800"></span>
+					</div>
+				{:else}
+					<div class="flex gap-3 whitespace-pre-wrap break-all text-zinc-300 hover:bg-white/5">
+						<span class="shrink-0 select-none {podColor(l.pod)}" title={l.pod}>{shortPod(l.pod)}</span>
+						<span>{l.line}</span>
+					</div>
+				{/if}
 			{:else}
 				<div class="text-zinc-500">{logs?.info ? t('app.logsNoReplicas') : t('app.logsWaiting')}</div>
 			{/each}

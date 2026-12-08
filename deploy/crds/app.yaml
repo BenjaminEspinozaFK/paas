@@ -77,6 +77,12 @@ spec:
                 maximum: 20.0
                 minimum: 0.0
                 type: integer
+              restartedAt:
+                description: |-
+                  Momento del último reinicio pedido (RFC 3339). Cambiarlo reinicia todas
+                  las réplicas de forma escalonada, sin cortar el servicio.
+                nullable: true
+                type: string
             required:
             - image
             type: object
@@ -84,8 +90,22 @@ spec:
             description: Lo que el operator observa del estado real de la App.
             nullable: true
             properties:
+              issue:
+                description: |-
+                  Problemas que el operator sabe reconocer en las réplicas de una App.
+                  Son códigos estables: la UI los traduce y explica cómo resolverlos.
+                enum:
+                - ImagePullFailed
+                - CrashLooping
+                - OutOfMemory
+                - PortNotListening
+                - ConfigError
+                - Unschedulable
+                - DeployTimeout
+                nullable: true
+                type: string
               message:
-                description: Detalle legible del estado (por ejemplo, por qué falló).
+                description: Detalle técnico del estado (por ejemplo, el mensaje de Kubernetes).
                 nullable: true
                 type: string
               observedGeneration:
@@ -105,6 +125,11 @@ spec:
                 type: string
               readyReplicas:
                 default: 0
+                format: int32
+                type: integer
+              restarts:
+                default: 0
+                description: Veces que se reiniciaron los contenedores de la App (sumando réplicas).
                 format: int32
                 type: integer
               url:

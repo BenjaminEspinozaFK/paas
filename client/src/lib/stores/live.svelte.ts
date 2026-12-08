@@ -64,6 +64,8 @@ export interface LogLine {
 	id: number;
 	pod: string;
 	line: string;
+	/** Aviso de la plataforma (réplica iniciada/detenida/caída), no una línea de la app. */
+	system?: 'started' | 'ended' | 'previous';
 }
 
 const MAX_LINES = 2000;
@@ -92,10 +94,19 @@ export class LogStream {
 		source.addEventListener('info', (e) => (this.info = e.data));
 		source.addEventListener('log', (e) => {
 			const { pod, line } = JSON.parse(e.data);
-			this.info = null;
-			const next = [...this.lines, { id: this.#nextId++, pod, line }];
-			this.lines = next.length > MAX_LINES ? next.slice(-MAX_LINES) : next;
+			this.#push({ id: this.#nextId++, pod, line });
 		});
+		// Réplicas que aparecen o terminan (al escalar, redesplegar o reiniciar).
+		source.addEventListener('pod', (e) => {
+			const { pod, state } = JSON.parse(e.data);
+			this.#push({ id: this.#nextId++, pod, line: '', system: state });
+		});
+	}
+
+	#push(line: LogLine) {
+		this.info = null;
+		const next = [...this.lines, line];
+		this.lines = next.length > MAX_LINES ? next.slice(-MAX_LINES) : next;
 	}
 
 	clear() {

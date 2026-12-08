@@ -11,7 +11,7 @@ use axum::response::{IntoResponse, Response};
 use futures::{Stream, StreamExt, stream};
 use serde::Serialize;
 
-use crate::domain::{AppEvent, AppView, User};
+use crate::domain::{AppEvent, AppView, LogEvent, User};
 use crate::error::AppResult;
 use crate::services::apps::{self, CreateApp, UpdateApp};
 use crate::state::AppState;
@@ -106,28 +106,47 @@ pub async fn events(
 
 /// Logs en vivo de todas las réplicas de una App.
 ///
-/// Eventos: `reset` (inicio), `log` ({pod, line}), `info` (mensaje del sistema).
-/// Cuando todas las réplicas terminan, el stream se cierra y el navegador
-/// reconecta solo (así se engancha a las réplicas nuevas tras un redeploy).
+/// Eventos: `reset` (inicio), `log` ({pod, line}), `pod` ({pod, state:
+/// "started" | "ended" | "previous"}) e `info` (no hay réplicas corriendo).
+/// `previous` antecede las líneas del último intento de un contenedor caído.
 pub async fn logs(
     State(state): State<AppState>,
     user: User,
     Path((org, project, app)): AppPath,
 ) -> AppResult<Response> {
-    let lines = apps::logs(&state, &user, &org, &project, &app).await?;
+    let events = apps::logs(&state, &user, &org, &project, &app).await?;
+    // `retry`: si la conexión se corta, el navegador reintenta a los 3 segundos.
+    let header = stream::once(async { signal("reset").retry(Duration::from_secs(3)) });
+    let body = events.filter_map(|event| async move {
+        match event {
+            LogEvent::Line { pod, line } => {
+                json_event("log", &serde_json::json!({ "pod": pod, "line": line }))
+            }
+            LogEvent::PodStarted(pod) => json_event(
+                "pod",
+                &serde_json::json!({ "pod": pod, "state": "started" }),
+            ),
+            LogEvent::PreviousAttempt(pod) => json_event(
+                "pod",
+                &serde_json::json!({ "pod": pod, "state": "previous" }),
+            ),
+            LogEvent::PodEnded(pod) => {
+                json_event("pod", &serde_json::json!({ "pod": pod, "state": "ended" }))
+            }
+            LogEvent::NoReplicas => {
+                Some(Event::default().event("info").data("no running replicas"))
+            }
+        }
+    });
+    Ok(sse(header.chain(body)))
+}
 
-    let mut header = vec![signal("reset")];
-    if lines.is_none() {
-        header.push(
-            Event::default()
-                .event("info")
-                .data("no running replicas yet"),
-        );
-    }
-    // `retry`: si se corta, el navegador reintenta a los 3 segundos.
-    let header = stream::iter(header.into_iter().map(|e| e.retry(Duration::from_secs(3))));
-    let lines = lines
-        .unwrap_or_else(|| stream::empty().boxed())
-        .filter_map(|line| async move { json_event("log", &line) });
-    Ok(sse(header.chain(lines)))
+pub async fn restart(
+    State(state): State<AppState>,
+    user: User,
+    Path((org, project, app)): AppPath,
+) -> AppResult<Json<AppView>> {
+    Ok(Json(
+        apps::restart(&state, &user, &org, &project, &app).await?,
+    ))
 }
