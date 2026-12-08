@@ -8,18 +8,20 @@ use std::time::Duration;
 
 use futures::StreamExt;
 use k8s_openapi::api::apps::v1::Deployment;
-use k8s_openapi::api::core::v1::Service;
+use k8s_openapi::api::core::v1::{Pod, Service};
 use k8s_openapi::api::networking::v1::{Ingress, NetworkPolicy};
+use k8s_openapi::jiff::Timestamp;
 use kube::api::{ListParams, Patch, PatchParams};
 use kube::runtime::controller::{Action, Controller};
+use kube::runtime::reflector::ObjectRef;
 use kube::runtime::watcher;
 use kube::{Api, Client, Resource, ResourceExt};
-use paas_core::{App, FIELD_MANAGER, MANAGED_BY_LABEL, MANAGED_BY_VALUE};
+use paas_core::{App, AppPhase, FIELD_MANAGER, INSTANCE_LABEL, MANAGED_BY_LABEL, MANAGED_BY_VALUE};
 use serde_json::json;
 use tracing::{info, warn};
 
 use crate::config::Config;
-use crate::{resources, status};
+use crate::{diagnose, resources, status};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -56,7 +58,10 @@ pub async fn run(client: Client, config: Config) -> anyhow::Result<()> {
     Controller::new(apps, watcher::Config::default())
         .owns(Api::<Deployment>::all(client.clone()), owned.clone())
         .owns(Api::<Service>::all(client.clone()), owned.clone())
-        .owns(Api::<Ingress>::all(client), owned)
+        .owns(Api::<Ingress>::all(client.clone()), owned.clone())
+        // Los pods pertenecen al ReplicaSet, no a la App: los relacionamos por
+        // etiqueta para diagnosticar apenas una réplica falla.
+        .watches(Api::<Pod>::all(client), owned, app_of_pod)
         .shutdown_on_signal()
         .run(reconcile, error_policy, ctx)
         .for_each(|result| async move {
@@ -68,6 +73,12 @@ pub async fn run(client: Client, config: Config) -> anyhow::Result<()> {
         .await;
     info!("operator detenido");
     Ok(())
+}
+
+/// App dueña de un pod, según su etiqueta `app.kubernetes.io/instance`.
+fn app_of_pod(pod: Pod) -> Option<ObjectRef<App>> {
+    let app = pod.labels().get(INSTANCE_LABEL)?;
+    Some(ObjectRef::new(app).within(&pod.namespace()?))
 }
 
 async fn reconcile(app: Arc<App>, ctx: Arc<Context>) -> Result<Action, Error> {
@@ -127,7 +138,20 @@ async fn reconcile(app: Arc<App>, ctx: Arc<Context>) -> Result<Action, Error> {
         )
         .await?;
 
-    let status = status::compute(&app, &deployment, ctx.config.url_for(&host));
+    // Diagnóstico a partir de las réplicas reales.
+    let pods = Api::<Pod>::namespaced(client.clone(), &namespace)
+        .list(&ListParams::default().labels(&format!("{INSTANCE_LABEL}={name}")))
+        .await?
+        .items;
+    let diagnosis = diagnose::diagnose(&pods, app.spec.port, Timestamp::now());
+    let status = status::compute(
+        &app,
+        &deployment,
+        ctx.config.url_for(&host),
+        diagnosis,
+        diagnose::restarts(&pods),
+    );
+    let settled = matches!(status.phase, Some(AppPhase::Running | AppPhase::Stopped));
     let status_patch = json!({
         "apiVersion": App::api_version(&()),
         "kind": App::kind(&()),
@@ -137,9 +161,11 @@ async fn reconcile(app: Arc<App>, ctx: Arc<Context>) -> Result<Action, Error> {
         .patch_status(&name, &apply, &Patch::Apply(status_patch))
         .await?;
 
-    // Los cambios en el Deployment ya disparan una nueva reconciliación;
-    // esto es solo una red de seguridad.
-    Ok(Action::requeue(Duration::from_secs(300)))
+    // Los cambios en pods y Deployment ya disparan reconciliaciones. Mientras la
+    // App no esté estable revisamos seguido: algunos problemas (como un puerto
+    // equivocado) se detectan por tiempo, no por un evento.
+    let every = if settled { 300 } else { 15 };
+    Ok(Action::requeue(Duration::from_secs(every)))
 }
 
 fn error_policy(app: Arc<App>, error: &Error, _ctx: Arc<Context>) -> Action {

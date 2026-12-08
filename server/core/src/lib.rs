@@ -64,6 +64,11 @@ pub struct AppSpec {
     /// Dominio público. Si se omite, se genera `<app>-<namespace>.<dominio base>`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
+
+    /// Momento del último reinicio pedido (RFC 3339). Cambiarlo reinicia todas
+    /// las réplicas de forma escalonada, sin cortar el servicio.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restarted_at: Option<String>,
 }
 
 fn default_port() -> i32 {
@@ -92,9 +97,15 @@ pub struct AppStatus {
     pub url: Option<String>,
     #[serde(default)]
     pub ready_replicas: i32,
-    /// Detalle legible del estado (por ejemplo, por qué falló).
+    /// Problema detectado, si lo hay. La UI lo explica en lenguaje humano.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issue: Option<AppIssue>,
+    /// Detalle técnico del estado (por ejemplo, el mensaje de Kubernetes).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    /// Veces que se reiniciaron los contenedores de la App (sumando réplicas).
+    #[serde(default)]
+    pub restarts: i32,
     /// `metadata.generation` del spec que el operator ya procesó.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub observed_generation: Option<i64>,
@@ -113,6 +124,26 @@ pub enum AppPhase {
     Stopped,
     /// Kubernetes no logró desplegarla.
     Failed,
+}
+
+/// Problemas que el operator sabe reconocer en las réplicas de una App.
+/// Son códigos estables: la UI los traduce y explica cómo resolverlos.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, JsonSchema)]
+pub enum AppIssue {
+    /// La imagen no existe, la etiqueta está mal o es privada.
+    ImagePullFailed,
+    /// El contenedor se cae al iniciar una y otra vez.
+    CrashLooping,
+    /// El contenedor superó su límite de memoria y Kubernetes lo terminó.
+    OutOfMemory,
+    /// El contenedor corre, pero nada escucha en el puerto configurado.
+    PortNotListening,
+    /// La configuración del contenedor es inválida (p. ej. una referencia rota).
+    ConfigError,
+    /// No hay recursos libres en el cluster para ubicar la réplica.
+    Unschedulable,
+    /// El despliegue no terminó dentro del plazo.
+    DeployTimeout,
 }
 
 /// Etiquetas que identifican los recursos que pertenecen a una App.
@@ -136,6 +167,7 @@ mod tests {
         assert_eq!(spec.replicas, 1);
         assert!(spec.env.is_empty());
         assert_eq!(spec.host, None);
+        assert_eq!(spec.restarted_at, None);
     }
 
     #[test]

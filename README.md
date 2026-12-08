@@ -25,7 +25,7 @@ Plataforma de despliegue (PaaS) **multi-tenant y simple** sobre Kubernetes, escr
 
 - **Organización**: la unidad de multi-tenancy (una empresa, un equipo, un curso…).
 - **Proyecto**: un **namespace** de Kubernetes aislado (`<org>-<proyecto>`), con Pod Security `baseline`.
-- **App**: recurso propio de Kubernetes. El operator crea y mantiene su Deployment, Service e Ingress; si alguien los edita a mano, los repara.
+- **App**: recurso propio de Kubernetes. El operator crea y mantiene su Deployment, Service e Ingress; si alguien los edita a mano, los repara. También **diagnostica** sus réplicas ([`diagnose.rs`](server/operator/src/diagnose.rs)) y publica el problema en `status.issue`.
 
 ### Roles (por organización)
 
@@ -100,7 +100,8 @@ Todas las rutas van bajo `/api/v1`. Los errores siguen el formato `{ "error": "<
 | `GET`/`POST /orgs/{org}/projects` · `GET`/`DELETE …/projects/{p}` | Proyectos (namespaces) |
 | `GET`/`POST …/projects/{p}/apps` · `GET`/`PATCH`/`DELETE …/apps/{app}` | Apps |
 | `GET …/projects/{p}/events` | **SSE**: estado en vivo de las apps |
-| `GET …/apps/{app}/logs` | **SSE**: logs en vivo de todas las réplicas |
+| `GET …/apps/{app}/logs` | **SSE**: logs en vivo de todas las réplicas; se suman solas las réplicas nuevas y muestra el último intento de un contenedor caído |
+| `POST …/apps/{app}/restart` | Reinicia las réplicas una a una |
 
 ## Configuración
 
@@ -175,6 +176,9 @@ Para agregar una funcionalidad nueva: modelo en `domain` → acceso a datos en `
 
 - [x] **Fase 0**: CRD `App` + operator (Deployment, Service, Ingress, status)
 - [x] **Fase 1**: usuarios y sesiones, organizaciones, roles, proyectos (namespaces), UI SvelteKit con estado y logs en vivo, i18n es/en
-- [ ] **Fase 2**: errores explicados en lenguaje humano (CrashLoopBackOff, ImagePullBackOff, OOM…), bases de datos con un clic, variables secretas, rutas `/api` → backend, reinicio de apps, logs que siguen a las réplicas nuevas
+- [ ] **Fase 2**
+  - [x] **A. Diagnóstico**: el operator reconoce imagen inexistente, app que se cae, puerto equivocado, falta de memoria, falta de recursos y error de configuración, y la UI los explica con una pista para resolverlos; botón Reiniciar; logs que siguen a las réplicas nuevas
+  - [ ] **B. Datos**: bases de datos Postgres con un clic y volumen persistente, conectadas a la app sin escribir `DATABASE_URL`; variables secretas
+  - [ ] **C. Rutas**: `/api` → backend en el mismo dominio
 - [ ] **Fase 3**: GitHub App → build dentro del cluster (BuildKit) → registry interno → autodeploy con `git push`; login con OIDC e invitaciones por link
-- [ ] **Fase 4**: cuotas por proyecto, NetworkPolicy, expiración de proyectos, auto-apagado, Helm chart de instalación
+- [ ] **Fase 4**: cuotas por proyecto, límite de intentos de login, expiración de proyectos, auto-apagado, Helm chart de instalación

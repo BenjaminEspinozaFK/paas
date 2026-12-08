@@ -7,7 +7,7 @@ use paas_core::{App, AppSpec, EnvVar};
 use serde::{Deserialize, Serialize};
 
 use crate::cluster;
-use crate::domain::{AppEvent, AppView, LogLine, Role, User, validate};
+use crate::domain::{AppEvent, AppView, LogEvent, Role, User, validate};
 use crate::error::{AppError, AppResult};
 use crate::services::projects;
 use crate::state::AppState;
@@ -148,6 +148,7 @@ pub async fn create(
             // El dominio lo genera siempre el operator: un usuario no puede
             // elegir uno arbitrario (por ejemplo, el de otra organización).
             host: None,
+            restarted_at: None,
         },
     );
     let created = cluster::apps::create(&state.kube, &t.namespace, &app)
@@ -229,17 +230,46 @@ pub async fn watch(
         .boxed())
 }
 
-/// Logs en vivo de las réplicas de una App (`None` si aún no hay réplicas).
+/// Logs en vivo de las réplicas de una App (incluye las que aparezcan después).
 pub async fn logs(
     state: &AppState,
     user: &User,
     org: &str,
     project: &str,
     name: &str,
-) -> AppResult<Option<BoxStream<'static, LogLine>>> {
+) -> AppResult<BoxStream<'static, LogEvent>> {
     app_name(name)?;
     let t = target(state, user, org, project, Role::Viewer).await?;
-    Ok(cluster::apps::logs(&state.kube, &t.namespace, name).await?)
+    // Confirmamos que la App existe antes de abrir el stream.
+    cluster::apps::get(&state.kube, &t.namespace, name)
+        .await
+        .map_err(|e| AppError::from(e).not_found_as("app"))?;
+    Ok(cluster::apps::logs(&state.kube, &t.namespace, name))
+}
+
+/// Reinicia todas las réplicas, una a una (sin cortar el servicio si hay más de una).
+/// Sirve, por ejemplo, para tomar una imagen nueva publicada con la misma etiqueta.
+pub async fn restart(
+    state: &AppState,
+    user: &User,
+    org: &str,
+    project: &str,
+    name: &str,
+) -> AppResult<AppView> {
+    app_name(name)?;
+    let t = target(state, user, org, project, Role::Developer).await?;
+    let now = time::OffsetDateTime::now_utc()
+        .format(&time::format_description::well_known::Rfc3339)
+        .map_err(anyhow::Error::from)?;
+    let patched = cluster::apps::patch_spec(
+        &state.kube,
+        &t.namespace,
+        name,
+        serde_json::json!({ "restartedAt": now }),
+    )
+    .await
+    .map_err(|e| AppError::from(e).not_found_as("app"))?;
+    Ok(view(&patched, t.role))
 }
 
 #[cfg(test)]
@@ -276,6 +306,7 @@ mod tests {
                     value: "postgres://user:secret@db".into(),
                 }],
                 host: None,
+                restarted_at: None,
             },
         )
     }
