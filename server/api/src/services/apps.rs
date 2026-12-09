@@ -1,24 +1,26 @@
 //! Apps de un proyecto: alta, cambios, baja y streams en vivo.
 
+use std::collections::BTreeMap;
+
 use futures::StreamExt;
 use futures::stream::BoxStream;
-use kube::ResourceExt;
-use paas_core::{App, AppSpec, EnvVar};
-use serde::{Deserialize, Serialize};
+use kube::{Resource, ResourceExt};
+use paas_core::{App, AppSpec, EnvVar, Route};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::cluster;
-use crate::domain::{AppEvent, AppView, LogEvent, Role, User, validate};
+use crate::domain::{AppEvent, AppView, LogEvent, MASKED_VALUE, Role, User, validate};
 use crate::error::{AppError, AppResult};
 use crate::services::projects;
 use crate::state::AppState;
 
 /// Proyecto al que apunta la ruta, con el permiso mínimo ya verificado.
-struct Target {
-    namespace: String,
-    role: Role,
+pub struct Target {
+    pub namespace: String,
+    pub role: Role,
 }
 
-async fn target(
+pub async fn target(
     state: &AppState,
     user: &User,
     org: &str,
@@ -89,6 +91,10 @@ pub struct CreateApp {
     pub replicas: i32,
     #[serde(default)]
     pub env: Vec<EnvVar>,
+    #[serde(default)]
+    pub database: Option<String>,
+    #[serde(default)]
+    pub routes: Vec<Route>,
 }
 
 fn default_port() -> i32 {
@@ -126,6 +132,78 @@ async fn ensure_host_available(state: &AppState, name: &str, namespace: &str) ->
     Ok(())
 }
 
+/// Comprueba que la base conectada y las Apps de destino de las rutas existan.
+async fn check_links(
+    state: &AppState,
+    namespace: &str,
+    app: &str,
+    database: Option<&str>,
+    routes: &[Route],
+) -> AppResult<()> {
+    validate::routes(app, routes)?;
+    if let Some(db) = database
+        && cluster::databases::get(&state.kube, namespace, db)
+            .await?
+            .is_none()
+    {
+        return Err(AppError::validation(
+            "database",
+            format!("database {db} does not exist in this project"),
+        ));
+    }
+    if !routes.is_empty() {
+        let apps: Vec<String> = cluster::apps::list(&state.kube, namespace)
+            .await?
+            .iter()
+            .map(|a| a.name_any())
+            .collect();
+        if let Some(missing) = routes.iter().find(|r| !apps.contains(&r.app)) {
+            return Err(AppError::validation(
+                "routes",
+                format!("app {} does not exist in this project", missing.app),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Separa las variables secretas: en la App quedan sin valor y los valores van
+/// al Secret `<app>-env`. Un valor vacío u oculto (`••••`) significa "no cambiar".
+fn split_secrets(
+    env: Vec<EnvVar>,
+    existing: &BTreeMap<String, String>,
+) -> (Vec<EnvVar>, BTreeMap<String, String>) {
+    let mut secrets = BTreeMap::new();
+    let unchanged = |value: &str| value.is_empty() || value == MASKED_VALUE;
+    let spec_env = env
+        .into_iter()
+        .map(|var| {
+            let previous = existing.get(&var.name);
+            if var.secret {
+                let value = match previous {
+                    Some(old) if unchanged(&var.value) => old.clone(),
+                    _ if var.value == MASKED_VALUE => String::new(),
+                    _ => var.value,
+                };
+                secrets.insert(var.name.clone(), value);
+                EnvVar {
+                    value: String::new(),
+                    ..var
+                }
+            } else if var.value == MASKED_VALUE {
+                // Era secreta y la volvieron normal sin escribir un valor nuevo.
+                EnvVar {
+                    value: previous.cloned().unwrap_or_default(),
+                    ..var
+                }
+            } else {
+                var
+            }
+        })
+        .collect();
+    (spec_env, secrets)
+}
+
 pub async fn create(
     state: &AppState,
     user: &User,
@@ -136,7 +214,31 @@ pub async fn create(
     let t = target(state, user, org, project, Role::Developer).await?;
     validate::slug("name", &input.name, 40)?;
     validate::app_spec(&input.image, input.port, input.replicas, &input.env)?;
+    check_links(
+        state,
+        &t.namespace,
+        &input.name,
+        input.database.as_deref(),
+        &input.routes,
+    )
+    .await?;
+    // Apps y bases comparten nombres de Service dentro del proyecto.
+    if cluster::databases::get(&state.kube, &t.namespace, &input.name)
+        .await?
+        .is_some()
+    {
+        return Err(AppError::Conflict(
+            "a database with that name already exists".into(),
+        ));
+    }
     ensure_host_available(state, &input.name, &t.namespace).await?;
+
+    let (env, secrets) = split_secrets(input.env, &BTreeMap::new());
+    // El Secret va antes que la App, para que las réplicas lo encuentren al arrancar.
+    if !secrets.is_empty() {
+        cluster::secrets::apply_app_env(&state.kube, &t.namespace, &input.name, &secrets, None)
+            .await?;
+    }
 
     let app = App::new(
         &input.name,
@@ -144,16 +246,36 @@ pub async fn create(
             image: input.image.trim().to_string(),
             port: input.port,
             replicas: input.replicas,
-            env: input.env,
+            env,
+            database: input.database,
+            routes: input.routes,
             // El dominio lo genera siempre el operator: un usuario no puede
             // elegir uno arbitrario (por ejemplo, el de otra organización).
             host: None,
             restarted_at: None,
         },
     );
-    let created = cluster::apps::create(&state.kube, &t.namespace, &app)
-        .await
-        .map_err(|e| AppError::from(e).conflict_as("an app with that name already exists"))?;
+    let created = match cluster::apps::create(&state.kube, &t.namespace, &app).await {
+        Ok(created) => created,
+        Err(e) => {
+            if !secrets.is_empty() {
+                let _ =
+                    cluster::secrets::delete_app_env(&state.kube, &t.namespace, &input.name).await;
+            }
+            return Err(AppError::from(e).conflict_as("an app with that name already exists"));
+        }
+    };
+    // Ahora que la App existe, el Secret pasa a ser suyo: se borra con ella.
+    if !secrets.is_empty() {
+        cluster::secrets::apply_app_env(
+            &state.kube,
+            &t.namespace,
+            &input.name,
+            &secrets,
+            created.controller_owner_ref(&()),
+        )
+        .await?;
+    }
     Ok(view(&created, t.role))
 }
 
@@ -168,6 +290,20 @@ pub struct UpdateApp {
     pub replicas: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub env: Option<Vec<EnvVar>>,
+    /// Ausente: sin cambios. `null`: desconectar. Un nombre: conectar.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub database: Option<Option<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub routes: Option<Vec<Route>>,
+}
+
+/// Distingue un campo ausente (`None`) de uno enviado como `null` (`Some(None)`).
+fn present<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Option<String>>, D::Error> {
+    Option::<String>::deserialize(d).map(Some)
 }
 
 pub async fn update(
@@ -190,6 +326,37 @@ pub async fn update(
         input.replicas.unwrap_or(current.spec.replicas),
         input.env.as_deref().unwrap_or(&current.spec.env),
     )?;
+
+    let database = match &input.database {
+        Some(choice) => choice.as_deref(),
+        None => current.spec.database.as_deref(),
+    };
+    let routes = input.routes.as_deref().unwrap_or(&current.spec.routes);
+    check_links(state, &t.namespace, name, database, routes).await?;
+
+    let mut input = input;
+    let mut secrets = None;
+    if let Some(env) = input.env.take() {
+        let existing = cluster::secrets::app_env(&state.kube, &t.namespace, name).await?;
+        let (env, values) = split_secrets(env, &existing);
+        input.env = Some(env);
+        secrets = Some(values);
+    }
+    // Primero los secretos: así las réplicas nuevas ya los encuentran.
+    match &secrets {
+        Some(values) if !values.is_empty() => {
+            cluster::secrets::apply_app_env(
+                &state.kube,
+                &t.namespace,
+                name,
+                values,
+                current.controller_owner_ref(&()),
+            )
+            .await?
+        }
+        Some(_) => cluster::secrets::delete_app_env(&state.kube, &t.namespace, name).await?,
+        None => {}
+    }
 
     let patch = serde_json::to_value(&input).map_err(anyhow::Error::from)?;
     let patched = cluster::apps::patch_spec(&state.kube, &t.namespace, name, patch).await?;
@@ -304,9 +471,12 @@ mod tests {
                 env: vec![EnvVar {
                     name: "DATABASE_URL".into(),
                     value: "postgres://user:secret@db".into(),
+                    secret: false,
                 }],
                 host: None,
                 restarted_at: None,
+                database: None,
+                routes: vec![],
             },
         )
     }
@@ -320,5 +490,84 @@ mod tests {
 
         let as_dev = view(&app, Role::Developer);
         assert!(as_dev.env[0].value.contains("secret"));
+    }
+
+    fn var(name: &str, value: &str, secret: bool) -> EnvVar {
+        EnvVar {
+            name: name.into(),
+            value: value.into(),
+            secret,
+        }
+    }
+
+    #[test]
+    fn secret_values_never_stay_in_the_app() {
+        let (env, secrets) = split_secrets(
+            vec![var("MODE", "prod", false), var("TOKEN", "abc", true)],
+            &BTreeMap::new(),
+        );
+        assert_eq!(env[0].value, "prod");
+        assert_eq!(env[1].value, "", "el valor secreto no se guarda en la App");
+        assert!(env[1].secret);
+        assert_eq!(secrets["TOKEN"], "abc");
+        assert!(!secrets.contains_key("MODE"));
+    }
+
+    #[test]
+    fn empty_or_masked_secret_keeps_previous_value() {
+        let existing = BTreeMap::from([("TOKEN".to_string(), "old".to_string())]);
+        for sent in ["", MASKED_VALUE] {
+            let (_, secrets) = split_secrets(vec![var("TOKEN", sent, true)], &existing);
+            assert_eq!(secrets["TOKEN"], "old");
+        }
+        let (_, secrets) = split_secrets(vec![var("TOKEN", "new", true)], &existing);
+        assert_eq!(secrets["TOKEN"], "new");
+    }
+
+    #[test]
+    fn removed_secret_is_dropped() {
+        let existing = BTreeMap::from([("TOKEN".to_string(), "old".to_string())]);
+        let (_, secrets) = split_secrets(vec![var("MODE", "x", false)], &existing);
+        assert!(secrets.is_empty());
+    }
+
+    #[test]
+    fn secret_shown_masked_and_database_null_means_disconnect() {
+        let mut app = app_with_secret();
+        app.spec.env.push(var("TOKEN", "", true));
+        let v = view(&app, Role::Developer);
+        assert_eq!(v.env[1].value, MASKED_VALUE);
+
+        let none: UpdateApp = serde_json::from_str("{}").unwrap();
+        assert!(none.database.is_none());
+        let disconnect: UpdateApp = serde_json::from_str(r#"{"database":null}"#).unwrap();
+        assert_eq!(disconnect.database, Some(None));
+        assert_eq!(
+            serde_json::to_string(&disconnect).unwrap(),
+            r#"{"database":null}"#
+        );
+    }
+
+    #[test]
+    fn outdated_status_is_shown_as_deploying() {
+        use paas_core::{AppIssue, AppPhase, AppStatus};
+        let mut app = app_with_secret();
+        app.metadata.generation = Some(3);
+        app.status = Some(AppStatus {
+            phase: Some(AppPhase::Running),
+            observed_generation: Some(2),
+            ..Default::default()
+        });
+        assert_eq!(view(&app, Role::Developer).phase, AppPhase::Deploying);
+
+        app.status = Some(AppStatus {
+            phase: Some(AppPhase::Failed),
+            issue: Some(AppIssue::CrashLooping),
+            observed_generation: Some(3),
+            ..Default::default()
+        });
+        let v = view(&app, Role::Developer);
+        assert_eq!(v.phase, AppPhase::Failed);
+        assert_eq!(v.issue, Some(AppIssue::CrashLooping));
     }
 }

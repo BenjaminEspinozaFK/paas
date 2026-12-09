@@ -6,6 +6,7 @@
 
 pub mod apps;
 pub mod auth;
+pub mod databases;
 pub mod orgs;
 pub mod projects;
 pub mod users;

@@ -16,6 +16,8 @@ pub struct Config {
     /// Namespace del controlador de ingress: el único de afuera que puede
     /// enviar tráfico a las apps de un proyecto (ver `resources::network_policy`).
     pub ingress_namespace: String,
+    /// Controlador de ingress (`traefik` habilita quitar prefijos en las rutas).
+    pub ingress_controller: String,
 }
 
 impl Config {
@@ -34,6 +36,7 @@ impl Config {
             url_scheme: env_or("PAAS_URL_SCHEME", "http"),
             public_port,
             ingress_namespace: env_or("PAAS_INGRESS_NAMESPACE", "traefik"),
+            ingress_controller: env_or("PAAS_INGRESS_CONTROLLER", "traefik"),
         })
     }
 
@@ -73,6 +76,7 @@ pub(crate) fn test_config() -> Config {
         url_scheme: "http".into(),
         public_port: Some(8080),
         ingress_namespace: "traefik".into(),
+        ingress_controller: "traefik".into(),
     }
 }
 

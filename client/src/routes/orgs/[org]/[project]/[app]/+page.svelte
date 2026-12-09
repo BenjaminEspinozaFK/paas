@@ -4,11 +4,12 @@
 	import { tick } from 'svelte';
 	import { api, projectPath } from '#lib/api/client.ts';
 	import EnvEditor from '#lib/components/EnvEditor.svelte';
+	import RoutesEditor from '#lib/components/RoutesEditor.svelte';
 	import Modal from '#lib/components/Modal.svelte';
 	import StatusBadge from '#lib/components/StatusBadge.svelte';
 	import { i18n, t } from '#lib/i18n/index.svelte.ts';
 	import { LogStream, ProjectLive } from '#lib/stores/live.svelte.ts';
-	import { can, type AppView, type EnvVar, type Org } from '#lib/api/types.ts';
+	import { can, type AppView, type EnvVar, type Org, type Route } from '#lib/api/types.ts';
 
 	const orgSlug = $derived(page.params.org as string);
 	const projectSlug = $derived(page.params.project as string);
@@ -41,15 +42,34 @@
 	let image = $state('');
 	let port = $state(0);
 	let env = $state<EnvVar[]>([]);
+	let database = $state('');
+	let routes = $state<Route[]>([]);
+	/** Variables secretas que ya tienen valor guardado (el campo vacío = no cambiar). */
+	let savedSecrets = $state(new Set<string>());
+	let snapshot = $state('');
 	let formLoadedFor = $state<string | null>(null);
 	let saving = $state(false);
 	let saved = $state(false);
 	let formError = $state<string | null>(null);
 
+	const formState = () =>
+		JSON.stringify({
+			image,
+			port,
+			env: env.map((v) => ({ name: v.name, value: v.value, secret: !!v.secret })),
+			database,
+			routes: routes.map((r) => ({ path: r.path, app: r.app, stripPrefix: !!r.stripPrefix }))
+		});
+
 	function resetForm(a: AppView) {
 		image = a.image;
 		port = a.port;
-		env = a.env.map((v) => ({ ...v }));
+		// Los valores secretos nunca llegan al navegador: el campo queda vacío.
+		env = a.env.map((v) => (v.secret ? { ...v, value: '' } : { ...v }));
+		savedSecrets = new Set(a.env.filter((v) => v.secret).map((v) => v.name));
+		database = a.database ?? '';
+		routes = a.routes.map((r) => ({ ...r, stripPrefix: !!r.stripPrefix }));
+		snapshot = formState();
 		formLoadedFor = a.name;
 	}
 
@@ -57,9 +77,10 @@
 		if (app && formLoadedFor !== app.name) resetForm(app);
 	});
 
-	const dirty = $derived(
-		!!app && (image !== app.image || port !== app.port || JSON.stringify(env) !== JSON.stringify(app.env))
-	);
+	const dirty = $derived(!!app && formState() !== snapshot);
+	/** Apps del proyecto a las que esta puede enviar rutas. */
+	const routeTargets = $derived((live?.apps ?? []).map((a) => a.name).filter((n) => n !== appName));
+	const host = $derived(app?.url?.replace(/^https?:\/\//, '') ?? null);
 
 	async function save(e: SubmitEvent) {
 		e.preventDefault();
@@ -69,7 +90,9 @@
 			const updated = await api.patch<AppView>(appPath, {
 				image,
 				port,
-				env: env.filter((v) => v.name.trim())
+				env: env.filter((v) => v.name.trim()),
+				database: database || null,
+				routes: routes.filter((r) => r.path.trim() && r.app)
 			});
 			live?.upsert(updated);
 			resetForm(updated);
@@ -328,7 +351,22 @@
 			</div>
 			<div>
 				<span class="label">{t('app.env')}</span>
-				<EnvEditor bind:env disabled={!canEdit} />
+				<EnvEditor bind:env disabled={!canEdit} {savedSecrets} />
+			</div>
+			<div class="grid gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
+				<div>
+					<label class="label" for="database">{t('app.database')}</label>
+					<select id="database" class="input" bind:value={database} disabled={!canEdit}>
+						<option value="">{t('app.databaseNone')}</option>
+						{#each live?.databases ?? [] as db (db.name)}<option value={db.name}>{db.name} · Postgres {db.version}</option>{/each}
+					</select>
+					<p class="hint">{t('app.databaseHint')}</p>
+				</div>
+				<div>
+					<span class="label">{t('app.routes')}</span>
+					<p class="hint mt-0 mb-2">{t('app.routesHint')}</p>
+					<RoutesEditor bind:routes targets={routeTargets} {host} disabled={!canEdit} />
+				</div>
 			</div>
 			{#if formError}<p class="alert-error">{formError}</p>{/if}
 		</div>

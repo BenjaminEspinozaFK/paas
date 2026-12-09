@@ -4,6 +4,9 @@
 //! El operator y la API lo usan para que ambos hablen exactamente el mismo idioma.
 
 pub mod cluster;
+mod database;
+
+pub use database::*;
 
 use std::collections::BTreeMap;
 
@@ -21,6 +24,13 @@ pub const FIELD_MANAGER: &str = "paas-operator";
 pub const MANAGED_BY_LABEL: &str = "app.kubernetes.io/managed-by";
 pub const MANAGED_BY_VALUE: &str = "paas";
 pub const INSTANCE_LABEL: &str = "app.kubernetes.io/instance";
+/// Distingue los recursos de una base de datos de los de una App.
+pub const COMPONENT_LABEL: &str = "app.kubernetes.io/component";
+
+/// Secret donde la API guarda los valores de las variables secretas de una App.
+pub fn app_env_secret_name(app: &str) -> String {
+    format!("{app}-env")
+}
 
 /// Una aplicación desplegada en la plataforma.
 ///
@@ -65,6 +75,16 @@ pub struct AppSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
 
+    /// Base de datos del proyecto a la que se conecta. La App recibe
+    /// `DATABASE_URL`, `PGHOST`, `PGPORT`, `PGUSER`, `PGPASSWORD` y `PGDATABASE`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub database: Option<String>,
+
+    /// Rutas de este dominio que se envían a otra App del proyecto
+    /// (por ejemplo `/api` → `server`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub routes: Vec<Route>,
+
     /// Momento del último reinicio pedido (RFC 3339). Cambiarlo reinicia todas
     /// las réplicas de forma escalonada, sin cortar el servicio.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -83,8 +103,32 @@ fn default_replicas() -> i32 {
 pub struct EnvVar {
     #[schemars(length(min = 1))]
     pub name: String,
+    /// Valor en texto plano. Vacío si la variable es secreta.
     #[serde(default)]
     pub value: String,
+    /// Si es `true`, el valor vive en el Secret `<app>-env` (ver `app_env_secret_name`)
+    /// y no en este recurso.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub secret: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !b
+}
+
+/// Una ruta del dominio de la App que atiende otra App del mismo proyecto.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Route {
+    /// Prefijo de la ruta, por ejemplo `/api`.
+    #[schemars(length(min = 2))]
+    pub path: String,
+    /// App del proyecto que recibe esas peticiones.
+    #[schemars(length(min = 1))]
+    pub app: String,
+    /// Si es `true`, el prefijo se quita antes de reenviar (`/api/tasks` → `/tasks`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub strip_prefix: bool,
 }
 
 /// Lo que el operator observa del estado real de la App.
@@ -168,6 +212,8 @@ mod tests {
         assert!(spec.env.is_empty());
         assert_eq!(spec.host, None);
         assert_eq!(spec.restarted_at, None);
+        assert_eq!(spec.database, None);
+        assert!(spec.routes.is_empty());
     }
 
     #[test]
@@ -176,5 +222,18 @@ mod tests {
         assert_eq!(crd.spec.group, API_GROUP);
         assert_eq!(crd.spec.names.kind, "App");
         assert_eq!(crd.spec.scope, "Namespaced");
+    }
+
+    #[test]
+    fn secret_flag_is_omitted_when_false() {
+        let plain = EnvVar {
+            name: "A".into(),
+            value: "1".into(),
+            secret: false,
+        };
+        assert_eq!(
+            serde_json::to_string(&plain).unwrap(),
+            r#"{"name":"A","value":"1"}"#
+        );
     }
 }
