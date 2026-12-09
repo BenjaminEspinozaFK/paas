@@ -1,7 +1,7 @@
 // Datos en vivo vía Server-Sent Events.
 
 import { streamUrl } from '../api/client.ts';
-import type { AppView } from '../api/types.ts';
+import type { AppView, DatabaseView } from '../api/types.ts';
 
 /**
  * Estado en vivo de las apps de un proyecto.
@@ -9,10 +9,13 @@ import type { AppView } from '../api/types.ts';
  */
 export class ProjectLive {
 	apps = $state<AppView[]>([]);
+	databases = $state<DatabaseView[]>([]);
+	databasesLoaded = $state(false);
 	connected = $state(false);
 	loaded = $state(false);
 	#source: EventSource | null = null;
 	#pending: Map<string, AppView> | null = null;
+	#pendingDbs: Map<string, DatabaseView> | null = null;
 	#path: string;
 
 	constructor(path: string) {
@@ -44,6 +47,22 @@ export class ProjectLive {
 		source.addEventListener('deleted', (e) => {
 			this.apps = this.apps.filter((a) => a.name !== e.data);
 		});
+
+		// Bases de datos: mismo protocolo con sus propios eventos.
+		source.addEventListener('databases-reset', () => (this.#pendingDbs = new Map()));
+		source.addEventListener('databases-ready', () => {
+			if (this.#pendingDbs) this.databases = sorted([...this.#pendingDbs.values()]);
+			this.#pendingDbs = null;
+			this.databasesLoaded = true;
+		});
+		source.addEventListener('database', (e) => {
+			const db: DatabaseView = JSON.parse(e.data);
+			if (this.#pendingDbs) this.#pendingDbs.set(db.name, db);
+			else this.databases = sorted([...this.databases.filter((d) => d.name !== db.name), db]);
+		});
+		source.addEventListener('database-deleted', (e) => {
+			this.databases = this.databases.filter((d) => d.name !== e.data);
+		});
 	}
 
 	stop() {
@@ -58,7 +77,8 @@ export class ProjectLive {
 	}
 }
 
-const sorted = (apps: AppView[]) => apps.sort((a, b) => a.name.localeCompare(b.name));
+const sorted = <T extends { name: string }>(items: T[]) =>
+	items.sort((a, b) => a.name.localeCompare(b.name));
 
 export interface LogLine {
 	id: number;

@@ -5,8 +5,8 @@
 
 use k8s_openapi::api::apps::v1::{Deployment, DeploymentSpec};
 use k8s_openapi::api::core::v1::{
-    Container, ContainerPort, EnvVar, PodSpec, PodTemplateSpec, Probe, Service, ServicePort,
-    ServiceSpec, TCPSocketAction,
+    Container, ContainerPort, EnvVar, EnvVarSource, PodSpec, PodTemplateSpec, Probe,
+    SecretKeySelector, Service, ServicePort, ServiceSpec, TCPSocketAction,
 };
 use k8s_openapi::api::networking::v1::{
     HTTPIngressPath, HTTPIngressRuleValue, Ingress, IngressBackend, IngressRule,
@@ -17,7 +17,12 @@ use k8s_openapi::apimachinery::pkg::apis::meta::v1::{LabelSelector, ObjectMeta, 
 use k8s_openapi::apimachinery::pkg::util::intstr::IntOrString;
 use std::collections::BTreeMap;
 
-use paas_core::{App, MANAGED_BY_LABEL, MANAGED_BY_VALUE, selector_labels};
+use kube::api::{ApiResource, DynamicObject};
+use paas_core::{
+    App, DATABASE_ENV_KEYS, MANAGED_BY_LABEL, MANAGED_BY_VALUE, Route, app_env_secret_name,
+    database_secret_name, selector_labels,
+};
+use serde_json::json;
 
 use crate::config::Config;
 
@@ -40,18 +45,56 @@ fn metadata(name: &str, namespace: &str, owner: &OwnerReference) -> ObjectMeta {
     }
 }
 
+/// Variable que toma su valor de una clave de un Secret.
+fn from_secret(name: &str, secret: &str, key: &str) -> EnvVar {
+    EnvVar {
+        name: name.to_string(),
+        value_from: Some(EnvVarSource {
+            secret_key_ref: Some(SecretKeySelector {
+                name: secret.to_string(),
+                key: key.to_string(),
+                optional: None,
+            }),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
+/// Variables de entorno del contenedor:
+/// 1. las de la base de datos conectada (desde su Secret de credenciales),
+/// 2. las del usuario: en texto plano o, si son secretas, desde `<app>-env`.
+///
+/// Van en ese orden para que una variable del usuario pueda reemplazar a una de
+/// la base (en Kubernetes, si un nombre se repite, gana la última).
+pub fn env_vars(app: &App, name: &str) -> Vec<EnvVar> {
+    let mut env = Vec::new();
+    if let Some(db) = &app.spec.database {
+        let secret = database_secret_name(db);
+        env.extend(
+            DATABASE_ENV_KEYS
+                .iter()
+                .map(|key| from_secret(key, &secret, key)),
+        );
+    }
+    let env_secret = app_env_secret_name(name);
+    env.extend(app.spec.env.iter().map(|e| {
+        if e.secret {
+            from_secret(&e.name, &env_secret, &e.name)
+        } else {
+            EnvVar {
+                name: e.name.clone(),
+                value: Some(e.value.clone()),
+                ..Default::default()
+            }
+        }
+    }));
+    env
+}
+
 pub fn deployment(app: &App, name: &str, namespace: &str, owner: &OwnerReference) -> Deployment {
     let labels = selector_labels(name);
-    let env = app
-        .spec
-        .env
-        .iter()
-        .map(|e| EnvVar {
-            name: e.name.clone(),
-            value: Some(e.value.clone()),
-            ..Default::default()
-        })
-        .collect::<Vec<_>>();
+    let env = env_vars(app, name);
 
     let container = Container {
         name: "app".to_string(),
@@ -122,40 +165,126 @@ pub fn service(name: &str, namespace: &str, owner: &OwnerReference) -> Service {
     }
 }
 
-pub fn ingress(
-    name: &str,
-    namespace: &str,
+fn path_to(path: &str, service: &str) -> HTTPIngressPath {
+    HTTPIngressPath {
+        path: Some(path.to_string()),
+        path_type: "Prefix".to_string(),
+        backend: IngressBackend {
+            service: Some(IngressServiceBackend {
+                name: service.to_string(),
+                port: Some(ServiceBackendPort {
+                    name: Some(PORT_NAME.to_string()),
+                    ..Default::default()
+                }),
+            }),
+            ..Default::default()
+        },
+    }
+}
+
+fn ingress_for(
+    meta: ObjectMeta,
     host: &str,
-    owner: &OwnerReference,
+    paths: Vec<HTTPIngressPath>,
     config: &Config,
 ) -> Ingress {
     Ingress {
-        metadata: metadata(name, namespace, owner),
+        metadata: meta,
         spec: Some(IngressSpec {
             ingress_class_name: config.ingress_class.clone(),
             rules: Some(vec![IngressRule {
                 host: Some(host.to_string()),
-                http: Some(HTTPIngressRuleValue {
-                    paths: vec![HTTPIngressPath {
-                        path: Some("/".to_string()),
-                        path_type: "Prefix".to_string(),
-                        backend: IngressBackend {
-                            service: Some(IngressServiceBackend {
-                                name: name.to_string(),
-                                port: Some(ServiceBackendPort {
-                                    name: Some(PORT_NAME.to_string()),
-                                    ..Default::default()
-                                }),
-                            }),
-                            ..Default::default()
-                        },
-                    }],
-                }),
+                http: Some(HTTPIngressRuleValue { paths }),
             }]),
             ..Default::default()
         }),
         ..Default::default()
     }
+}
+
+/// Etiqueta de los recursos extra que crea una ruta (para limpiarlos si se quita).
+pub const ROUTE_OF_LABEL: &str = "paas.dev/route-of";
+
+/// Recurso `Middleware` de Traefik (usado para quitar el prefijo de una ruta).
+pub fn middleware_resource() -> ApiResource {
+    ApiResource {
+        group: "traefik.io".into(),
+        version: "v1alpha1".into(),
+        api_version: "traefik.io/v1alpha1".into(),
+        kind: "Middleware".into(),
+        plural: "middlewares".into(),
+    }
+}
+
+/// Todo lo que expone una App en su dominio.
+pub struct Routing {
+    /// Ingress principal: `/` → la App, más las rutas que no quitan prefijo.
+    pub main: Ingress,
+    /// Una por ruta que quita el prefijo: su Ingress y el Middleware que lo quita.
+    pub stripped: Vec<(Ingress, DynamicObject)>,
+}
+
+/// Ingress de la App y de sus rutas hacia otras Apps del proyecto.
+///
+/// Quitar el prefijo no es parte del estándar Ingress: se hace con un
+/// Middleware de Traefik. Con otro controlador, esas rutas se publican sin
+/// quitar el prefijo.
+pub fn routing(
+    app: &App,
+    name: &str,
+    namespace: &str,
+    host: &str,
+    owner: &OwnerReference,
+    config: &Config,
+) -> Routing {
+    let can_strip = config.ingress_controller == "traefik";
+    let (stripped_routes, plain_routes): (Vec<&Route>, Vec<&Route>) = app
+        .spec
+        .routes
+        .iter()
+        .partition(|r| r.strip_prefix && can_strip);
+
+    let mut paths = vec![path_to("/", name)];
+    paths.extend(plain_routes.iter().map(|r| path_to(&r.path, &r.app)));
+    let main = ingress_for(metadata(name, namespace, owner), host, paths, config);
+
+    let route_meta = |object: String, annotations: Option<BTreeMap<String, String>>| {
+        let mut labels = selector_labels(name);
+        labels.insert(ROUTE_OF_LABEL.to_string(), name.to_string());
+        ObjectMeta {
+            name: Some(object),
+            namespace: Some(namespace.to_string()),
+            labels: Some(labels),
+            annotations,
+            owner_references: Some(vec![owner.clone()]),
+            ..Default::default()
+        }
+    };
+
+    let stripped = stripped_routes
+        .iter()
+        .enumerate()
+        .map(|(i, route)| {
+            let mw_name = format!("{name}-strip-{i}");
+            let mut middleware = DynamicObject::new(&mw_name, &middleware_resource())
+                .data(json!({ "spec": { "stripPrefix": { "prefixes": [route.path] } } }));
+            middleware.metadata = route_meta(mw_name.clone(), None);
+
+            let annotations = BTreeMap::from([(
+                "traefik.ingress.kubernetes.io/router.middlewares".to_string(),
+                format!("{namespace}-{mw_name}@kubernetescrd"),
+            )]);
+            let ingress = ingress_for(
+                route_meta(format!("{name}-route-{i}"), Some(annotations)),
+                host,
+                vec![path_to(&route.path, &route.app)],
+                config,
+            );
+            (ingress, middleware)
+        })
+        .collect();
+
+    Routing { main, stripped }
 }
 
 /// Nombre de la NetworkPolicy de aislamiento (una por namespace).
@@ -209,7 +338,7 @@ pub fn network_policy(namespace: &str, ingress_namespace: &str) -> NetworkPolicy
 mod tests {
     use super::*;
     use crate::config::test_config;
-    use paas_core::{AppSpec, EnvVar as AppEnvVar, INSTANCE_LABEL};
+    use paas_core::{AppSpec, EnvVar as AppEnvVar, INSTANCE_LABEL, Route};
 
     fn owner() -> OwnerReference {
         OwnerReference {
@@ -232,9 +361,12 @@ mod tests {
                 env: vec![AppEnvVar {
                     name: "MODE".into(),
                     value: "prod".into(),
+                    secret: false,
                 }],
                 host: None,
                 restarted_at: None,
+                database: None,
+                routes: vec![],
             },
         )
     }
@@ -261,14 +393,16 @@ mod tests {
 
     #[test]
     fn ingress_routes_host_to_service() {
-        let ing = ingress(
+        let routing = routing(
+            &app(),
             "web",
             "team-a",
             "web-team-a.localhost",
             &owner(),
             &test_config(),
         );
-        let rule = &ing.spec.unwrap().rules.unwrap()[0];
+        assert!(routing.stripped.is_empty());
+        let rule = &routing.main.spec.unwrap().rules.unwrap()[0];
         assert_eq!(rule.host.as_deref(), Some("web-team-a.localhost"));
         let backend = rule.http.as_ref().unwrap().paths[0]
             .backend
@@ -320,5 +454,144 @@ mod tests {
             .annotations
             .unwrap();
         assert_eq!(annotations[RESTARTED_AT_ANNOTATION], "2026-12-08T10:00:00Z");
+    }
+
+    fn env_names(env: &[EnvVar]) -> Vec<&str> {
+        env.iter().map(|e| e.name.as_str()).collect()
+    }
+
+    #[test]
+    fn database_and_secret_vars_come_from_secrets() {
+        let mut a = app();
+        a.spec.database = Some("db".into());
+        a.spec.env.push(AppEnvVar {
+            name: "API_KEY".into(),
+            value: String::new(),
+            secret: true,
+        });
+        let env = env_vars(&a, "web");
+        // Primero las de la base, luego las del usuario (que pueden reemplazarlas).
+        assert_eq!(
+            env_names(&env),
+            vec![
+                "DATABASE_URL",
+                "PGHOST",
+                "PGPORT",
+                "PGUSER",
+                "PGPASSWORD",
+                "PGDATABASE",
+                "MODE",
+                "API_KEY"
+            ]
+        );
+        let db_ref = env[0]
+            .value_from
+            .as_ref()
+            .unwrap()
+            .secret_key_ref
+            .as_ref()
+            .unwrap();
+        assert_eq!(
+            (db_ref.name.as_str(), db_ref.key.as_str()),
+            ("db-credentials", "DATABASE_URL")
+        );
+        assert_eq!(env[6].value.as_deref(), Some("prod"));
+        let secret_ref = env[7]
+            .value_from
+            .as_ref()
+            .unwrap()
+            .secret_key_ref
+            .as_ref()
+            .unwrap();
+        assert_eq!(
+            (secret_ref.name.as_str(), secret_ref.key.as_str()),
+            ("web-env", "API_KEY")
+        );
+        assert!(
+            env[7].value.is_none(),
+            "el valor secreto nunca va en el Deployment"
+        );
+    }
+
+    #[test]
+    fn routes_add_paths_and_strip_middlewares() {
+        let mut a = app();
+        a.spec.routes = vec![
+            Route {
+                path: "/api".into(),
+                app: "server".into(),
+                strip_prefix: true,
+            },
+            Route {
+                path: "/static".into(),
+                app: "cdn".into(),
+                strip_prefix: false,
+            },
+        ];
+        let r = routing(
+            &a,
+            "web",
+            "team-a",
+            "web-team-a.localhost",
+            &owner(),
+            &test_config(),
+        );
+
+        let main_paths: Vec<_> = r.main.spec.unwrap().rules.unwrap()[0]
+            .http
+            .as_ref()
+            .unwrap()
+            .paths
+            .iter()
+            .map(|p| {
+                (
+                    p.path.clone().unwrap(),
+                    p.backend.service.as_ref().unwrap().name.clone(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            main_paths,
+            vec![("/".into(), "web".into()), ("/static".into(), "cdn".into())]
+        );
+
+        assert_eq!(r.stripped.len(), 1);
+        let (ingress, middleware) = &r.stripped[0];
+        assert_eq!(ingress.metadata.name.as_deref(), Some("web-route-0"));
+        assert_eq!(
+            ingress.metadata.annotations.as_ref().unwrap()["traefik.ingress.kubernetes.io/router.middlewares"],
+            "team-a-web-strip-0@kubernetescrd"
+        );
+        assert_eq!(
+            middleware.data["spec"]["stripPrefix"]["prefixes"][0],
+            "/api"
+        );
+        assert_eq!(
+            ingress.metadata.labels.as_ref().unwrap()[ROUTE_OF_LABEL],
+            "web"
+        );
+    }
+
+    #[test]
+    fn without_traefik_routes_keep_their_prefix() {
+        let mut a = app();
+        a.spec.routes = vec![Route {
+            path: "/api".into(),
+            app: "server".into(),
+            strip_prefix: true,
+        }];
+        let mut cfg = test_config();
+        cfg.ingress_controller = "nginx".into();
+        let r = routing(&a, "web", "team-a", "h", &owner(), &cfg);
+        assert!(r.stripped.is_empty());
+        assert_eq!(
+            r.main.spec.unwrap().rules.unwrap()[0]
+                .http
+                .as_ref()
+                .unwrap()
+                .paths
+                .len(),
+            2
+        );
     }
 }

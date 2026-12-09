@@ -36,11 +36,11 @@ db: ## Levanta Postgres de desarrollo (localhost:5433)
 db-stop: ## Detiene Postgres (los datos se conservan)
 	docker compose -p paas -f deploy/dev/compose.yaml stop
 
-crd: ## Regenera deploy/crds/app.yaml desde el código Rust
-	cargo run $(MANIFEST) -q -p paas-operator -- crd > deploy/crds/app.yaml
+crd: ## Regenera los CRDs (App, Database) desde el código Rust
+	cargo run $(MANIFEST) -q -p paas-operator -- crd > deploy/crds/paas.yaml
 
-install-crd: crd ## Instala/actualiza el CRD App en el cluster
-	$(KUBECTL) apply --server-side -f deploy/crds/app.yaml
+install-crd: crd ## Instala/actualiza los CRDs en el cluster
+	$(KUBECTL) apply --server-side -f deploy/crds/paas.yaml
 
 operator: ## Ejecuta el operator localmente
 	cargo run $(MANIFEST) -p paas-operator

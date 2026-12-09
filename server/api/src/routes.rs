@@ -11,7 +11,7 @@ use tower_http::trace::TraceLayer;
 use tracing::{info, warn};
 
 use crate::error::AppError;
-use crate::http::{apps, auth, orgs, projects, users};
+use crate::http::{apps, auth, databases, orgs, projects, users};
 use crate::state::AppState;
 
 const PROJECT: &str = "/orgs/{org}/projects/{project}";
@@ -48,6 +48,20 @@ fn api() -> Router<AppState> {
             &format!("{PROJECT}/apps/{{app}}"),
             get(apps::get).patch(apps::update).delete(apps::delete),
         )
+        // Bases de datos
+        .route(
+            &format!("{PROJECT}/databases"),
+            get(databases::list).post(databases::create),
+        )
+        .route(
+            &format!("{PROJECT}/databases/{{database}}"),
+            delete(databases::delete),
+        )
+        .route(
+            &format!("{PROJECT}/databases/{{database}}/credentials"),
+            get(databases::credentials),
+        )
+        // Estado en vivo de apps y bases del proyecto
         .route(&format!("{PROJECT}/events"), get(apps::events))
         .route(&format!("{PROJECT}/apps/{{app}}/logs"), get(apps::logs))
         .route(

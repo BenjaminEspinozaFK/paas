@@ -2,16 +2,17 @@
 //!
 //! Uso:
 //!   paas-operator        ejecuta el operator
-//!   paas-operator crd    imprime el CRD en YAML (para `kubectl apply -f -`)
+//!   paas-operator crd    imprime los CRDs en YAML (para `kubectl apply -f -`)
 
 mod config;
 mod controller;
+mod database;
 mod diagnose;
 mod resources;
 mod status;
 
 use kube::CustomResourceExt;
-use paas_core::App;
+use paas_core::{App, Database};
 use tracing::info;
 use tracing_subscriber::EnvFilter;
 
@@ -20,6 +21,8 @@ async fn main() -> anyhow::Result<()> {
     match std::env::args().nth(1).as_deref() {
         Some("crd") => {
             print!("{}", serde_yaml::to_string(&App::crd())?);
+            println!("---");
+            print!("{}", serde_yaml::to_string(&Database::crd())?);
             return Ok(());
         }
         Some(other) => anyhow::bail!("comando desconocido: {other} (usa `crd` o ninguno)"),

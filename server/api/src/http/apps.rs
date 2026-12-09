@@ -11,9 +11,10 @@ use axum::response::{IntoResponse, Response};
 use futures::{Stream, StreamExt, stream};
 use serde::Serialize;
 
-use crate::domain::{AppEvent, AppView, LogEvent, User};
+use crate::domain::{AppEvent, AppView, DatabaseEvent, DatabaseView, LogEvent, User};
 use crate::error::AppResult;
 use crate::services::apps::{self, CreateApp, UpdateApp};
+use crate::services::databases;
 use crate::state::AppState;
 
 type ProjectPath = Path<(String, String)>;
@@ -84,24 +85,39 @@ fn json_event(name: &str, data: &impl Serialize) -> Option<Event> {
     Event::default().event(name).json_data(data).ok()
 }
 
-/// Estado en vivo de todas las Apps del proyecto.
+/// Estado en vivo de las Apps y bases de datos del proyecto.
 ///
-/// Eventos: `reset` (empieza la lista), `app` (alta o cambio), `deleted` (baja),
+/// Apps: `reset` (empieza la lista), `app` (alta o cambio), `deleted` (baja),
 /// `ready` (terminó la carga inicial).
+/// Bases: `databases-reset`, `database`, `database-deleted`, `databases-ready`.
 pub async fn events(
     State(state): State<AppState>,
     user: User,
     Path((org, project)): ProjectPath,
 ) -> AppResult<Response> {
-    let events = apps::watch(&state, &user, &org, &project).await?;
-    Ok(sse(events.filter_map(|event| async move {
-        match event {
-            AppEvent::Reset => Some(signal("reset")),
-            AppEvent::Upsert(app) => json_event("app", &app),
-            AppEvent::Deleted(name) => Some(Event::default().event("deleted").data(name)),
-            AppEvent::Ready => Some(signal("ready")),
-        }
-    })))
+    let app_events = apps::watch(&state, &user, &org, &project)
+        .await?
+        .filter_map(|event| async move {
+            match event {
+                AppEvent::Reset => Some(signal("reset")),
+                AppEvent::Upsert(app) => json_event("app", &*app),
+                AppEvent::Deleted(name) => Some(Event::default().event("deleted").data(name)),
+                AppEvent::Ready => Some(signal("ready")),
+            }
+        });
+    let database_events = databases::watch(&state, &user, &org, &project)
+        .await?
+        .filter_map(|event| async move {
+            match event {
+                DatabaseEvent::Reset => Some(signal("databases-reset")),
+                DatabaseEvent::Upsert(db) => json_event("database", &DatabaseView::from(&*db)),
+                DatabaseEvent::Deleted(name) => {
+                    Some(Event::default().event("database-deleted").data(name))
+                }
+                DatabaseEvent::Ready => Some(signal("databases-ready")),
+            }
+        });
+    Ok(sse(stream::select(app_events, database_events)))
 }
 
 /// Logs en vivo de todas las réplicas de una App.

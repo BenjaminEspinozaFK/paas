@@ -1,7 +1,7 @@
 //! Modelos del dominio. También definen la forma del JSON que ve el frontend
 //! (`camelCase`), así que cambiar un campo aquí es cambiar el contrato de la API.
 
-use paas_core::{App, AppIssue, AppPhase, EnvVar};
+use paas_core::{App, AppIssue, AppPhase, Database, DatabaseEngine, DatabasePhase, EnvVar, Route};
 use serde::Serialize;
 use time::OffsetDateTime;
 use uuid::Uuid;
@@ -93,6 +93,9 @@ pub struct AppView {
     pub ready_replicas: i32,
     pub env: Vec<EnvVar>,
     pub host: Option<String>,
+    /// Base de datos conectada.
+    pub database: Option<String>,
+    pub routes: Vec<Route>,
     pub phase: AppPhase,
     pub url: Option<String>,
     /// Problema detectado por el operator (la UI lo explica).
@@ -107,7 +110,7 @@ pub struct AppView {
 pub const MASKED_VALUE: &str = "••••••••";
 
 impl AppView {
-    /// Oculta los valores de las variables (se mantienen los nombres).
+    /// Oculta los valores de todas las variables (para lectores).
     pub fn mask_env(&mut self) {
         for var in &mut self.env {
             var.value = MASKED_VALUE.to_string();
@@ -119,19 +122,49 @@ impl From<&App> for AppView {
     fn from(app: &App) -> Self {
         use kube::ResourceExt;
         let status = app.status.clone().unwrap_or_default();
+        // Si el operator todavía no procesa el último cambio del spec, el
+        // status describe la versión anterior: mostramos "Desplegando".
+        let outdated = matches!(
+            (app.metadata.generation, status.observed_generation),
+            (Some(generation), Some(observed)) if observed < generation
+        );
+        let (phase, issue, message) = match status.phase {
+            // Sin status todavía = el operator aún no la procesa.
+            None => (AppPhase::Pending, None, None),
+            Some(_) if outdated => (
+                AppPhase::Deploying,
+                None,
+                Some("applying changes".to_string()),
+            ),
+            Some(phase) => (phase, status.issue, status.message.clone()),
+        };
         Self {
             name: app.name_any(),
             image: app.spec.image.clone(),
             port: app.spec.port,
             replicas: app.spec.replicas,
             ready_replicas: status.ready_replicas,
-            env: app.spec.env.clone(),
+            env: app
+                .spec
+                .env
+                .iter()
+                .map(|var| EnvVar {
+                    // Las secretas no guardan su valor en la App: se muestran ocultas.
+                    value: if var.secret {
+                        MASKED_VALUE.to_string()
+                    } else {
+                        var.value.clone()
+                    },
+                    ..var.clone()
+                })
+                .collect(),
             host: app.spec.host.clone(),
-            // Sin status todavía = el operator aún no la procesa.
-            phase: status.phase.unwrap_or(AppPhase::Pending),
+            database: app.spec.database.clone(),
+            routes: app.spec.routes.clone(),
+            phase,
             url: status.url,
-            issue: status.issue,
-            message: status.message,
+            issue,
+            message,
             restarts: status.restarts,
             created_at: app
                 .metadata
@@ -142,13 +175,75 @@ impl From<&App> for AppView {
     }
 }
 
+/// Una base de datos tal como la ve la UI.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DatabaseView {
+    pub name: String,
+    pub engine: DatabaseEngine,
+    pub version: String,
+    pub storage: String,
+    pub phase: DatabasePhase,
+    pub issue: Option<AppIssue>,
+    pub message: Option<String>,
+    /// Host y puerto para conectarse desde las Apps del proyecto.
+    pub host: String,
+    pub port: i32,
+    /// RFC 3339.
+    pub created_at: Option<String>,
+}
+
+impl From<&Database> for DatabaseView {
+    fn from(db: &Database) -> Self {
+        use kube::ResourceExt;
+        let status = db.status.clone().unwrap_or_default();
+        Self {
+            name: db.name_any(),
+            engine: db.spec.engine,
+            version: db.spec.version.clone(),
+            storage: db.spec.storage.clone(),
+            phase: status.phase.unwrap_or(DatabasePhase::Pending),
+            issue: status.issue,
+            message: status.message,
+            host: status.host.unwrap_or_else(|| db.name_any()),
+            port: status.port.unwrap_or(paas_core::POSTGRES_PORT),
+            created_at: db
+                .metadata
+                .creation_timestamp
+                .as_ref()
+                .map(|t| t.0.to_string()),
+        }
+    }
+}
+
+/// Credenciales de una base (solo para quienes pueden modificar apps).
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DatabaseCredentials {
+    pub host: String,
+    pub port: String,
+    pub user: String,
+    pub password: String,
+    pub database: String,
+    pub url: String,
+}
+
+/// Cambio observado en las bases de un proyecto (stream en vivo).
+#[derive(Debug)]
+pub enum DatabaseEvent {
+    Reset,
+    Upsert(Box<Database>),
+    Deleted(String),
+    Ready,
+}
+
 /// Cambio observado en las Apps de un proyecto (stream en vivo).
 #[derive(Debug)]
 pub enum AppEvent {
     /// Empieza la lista completa.
     Reset,
     /// Alta o modificación.
-    Upsert(AppView),
+    Upsert(Box<AppView>),
     /// Baja (nombre de la App).
     Deleted(String),
     /// Terminó la carga inicial.

@@ -2,4 +2,6 @@
 //! Igual que `repositories`, pero contra el cluster: sin reglas de negocio.
 
 pub mod apps;
+pub mod databases;
 pub mod namespaces;
+pub mod secrets;
