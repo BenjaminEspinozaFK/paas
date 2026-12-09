@@ -2,6 +2,7 @@
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { api, projectPath } from '#lib/api/client.ts';
+	import DatabasesSection from '#lib/components/DatabasesSection.svelte';
 	import EmptyState from '#lib/components/EmptyState.svelte';
 	import EnvEditor from '#lib/components/EnvEditor.svelte';
 	import Modal from '#lib/components/Modal.svelte';
@@ -45,6 +46,7 @@
 	let port = $state(8080);
 	let replicas = $state(1);
 	let env = $state<EnvVar[]>([]);
+	let database = $state('');
 	let formError = $state<string | null>(null);
 	let busy = $state(false);
 
@@ -62,6 +64,7 @@
 		port = 8080;
 		replicas = 1;
 		env = [];
+		database = '';
 		formError = null;
 		creating = true;
 	}
@@ -76,7 +79,8 @@
 				image,
 				port,
 				replicas,
-				env: env.filter((v) => v.name.trim())
+				env: env.filter((v) => v.name.trim()),
+				database: database || null
 			});
 			live?.upsert(app);
 			creating = false;
@@ -181,6 +185,10 @@
 			{/each}
 		</div>
 	{/if}
+
+	{#if live.databasesLoaded}
+		<DatabasesSection base={base} databases={live.databases} apps={live.apps} {canEdit} />
+	{/if}
 {:else}
 	<div class="h-40 animate-pulse rounded-xl bg-zinc-100"></div>
 {/if}
@@ -208,6 +216,16 @@
 			</div>
 		</div>
 		<p class="hint -mt-2">{t('app.portHint')}</p>
+		{#if live && live.databases.length > 0}
+			<div>
+				<label class="label" for="a-db">{t('app.database')}</label>
+				<select id="a-db" class="input" bind:value={database}>
+					<option value="">{t('app.databaseNone')}</option>
+					{#each live.databases as db (db.name)}<option value={db.name}>{db.name} · Postgres {db.version}</option>{/each}
+				</select>
+				<p class="hint">{t('app.databaseHint')}</p>
+			</div>
+		{/if}
 		<div>
 			<span class="label">{t('app.env')}</span>
 			<EnvEditor bind:env />

@@ -3,7 +3,16 @@
 	import { parseDotenv } from '#lib/utils/dotenv.ts';
 	import type { EnvVar } from '#lib/api/types.ts';
 
-	let { env = $bindable([]), disabled = false }: { env: EnvVar[]; disabled?: boolean } = $props();
+	let {
+		env = $bindable([]),
+		disabled = false,
+		savedSecrets = new Set<string>()
+	}: {
+		env: EnvVar[];
+		disabled?: boolean;
+		/** Variables secretas que ya tienen un valor guardado (vacío = no cambiar). */
+		savedSecrets?: Set<string>;
+	} = $props();
 
 	let pasting = $state(false);
 	let pasted = $state('');
@@ -15,6 +24,11 @@
 		env = [...env.filter((v) => !names.has(v.name)), ...incoming];
 		pasted = '';
 		pasting = false;
+	}
+
+	function placeholder(variable: EnvVar) {
+		if (variable.secret && savedSecrets.has(variable.name)) return t('app.envSecretKeep');
+		return t('app.envValue');
 	}
 </script>
 
@@ -31,12 +45,30 @@
 			/>
 			<input
 				class="input flex-1 font-mono text-xs"
-				placeholder={t('app.envValue')}
+				type={variable.secret ? 'password' : 'text'}
+				placeholder={placeholder(variable)}
 				bind:value={variable.value}
 				{disabled}
 				spellcheck="false"
 				autocomplete="off"
 			/>
+			<button
+				type="button"
+				class="btn-ghost px-2 {variable.secret ? 'text-brand-600' : 'text-zinc-400'}"
+				title="{t('app.envSecret')}: {t('app.envSecretHint')}"
+				aria-label={t('app.envSecret')}
+				aria-pressed={!!variable.secret}
+				{disabled}
+				onclick={() => (variable.secret = !variable.secret)}
+			>
+				<svg class="size-4" fill="none" viewBox="0 0 24 24" stroke-width="1.8" stroke="currentColor">
+					{#if variable.secret}
+						<path stroke-linecap="round" stroke-linejoin="round" d="M16.5 10.5V6.75a4.5 4.5 0 1 0-9 0v3.75m-.75 11.25h10.5a2.25 2.25 0 0 0 2.25-2.25v-6.75a2.25 2.25 0 0 0-2.25-2.25H6.75a2.25 2.25 0 0 0-2.25 2.25v6.75a2.25 2.25 0 0 0 2.25 2.25Z" />
+					{:else}
+						<path stroke-linecap="round" stroke-linejoin="round" d="M13.5 10.5V6.75a4.5 4.5 0 1 1 9 0v3.75M3.75 21.75h10.5a2.25 2.25 0 0 0 2.25-2.25v-6.75a2.25 2.25 0 0 0-2.25-2.25H3.75a2.25 2.25 0 0 0-2.25 2.25v6.75a2.25 2.25 0 0 0 2.25 2.25Z" />
+					{/if}
+				</svg>
+			</button>
 			{#if !disabled}
 				<button
 					type="button"

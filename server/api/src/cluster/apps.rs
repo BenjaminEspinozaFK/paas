@@ -75,7 +75,7 @@ pub fn watch(client: &Client, namespace: &str) -> BoxStream<'static, AppEvent> {
             match event {
                 Ok(watcher::Event::Init) => Some(AppEvent::Reset),
                 Ok(watcher::Event::InitApply(app) | watcher::Event::Apply(app)) => {
-                    Some(AppEvent::Upsert(AppView::from(&app)))
+                    Some(AppEvent::Upsert(Box::new(AppView::from(&app))))
                 }
                 Ok(watcher::Event::InitDone) => Some(AppEvent::Ready),
                 Ok(watcher::Event::Delete(app)) => Some(AppEvent::Deleted(app.name_any())),

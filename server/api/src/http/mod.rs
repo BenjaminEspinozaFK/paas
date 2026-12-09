@@ -5,6 +5,7 @@
 
 pub mod apps;
 pub mod auth;
+pub mod databases;
 pub mod error;
 pub mod extract;
 pub mod orgs;

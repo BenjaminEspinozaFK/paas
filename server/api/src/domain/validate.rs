@@ -1,6 +1,8 @@
 //! Reglas de validación de nombres e identificadores.
 
-use paas_core::EnvVar;
+use std::collections::HashSet;
+
+use paas_core::{EnvVar, POSTGRES_VERSIONS, Route};
 
 use crate::error::{AppError, AppResult};
 
@@ -87,7 +89,87 @@ pub fn app_spec(image: &str, port: i32, replicas: i32, env: &[EnvVar]) -> AppRes
     if !(0..=20).contains(&replicas) {
         return Err(AppError::validation("replicas", "must be between 0 and 20"));
     }
-    env.iter().try_for_each(|var| env_name(&var.name))
+    env.iter().try_for_each(|var| env_name(&var.name))?;
+    let mut seen = HashSet::new();
+    if let Some(dup) = env.iter().find(|var| !seen.insert(var.name.as_str())) {
+        return Err(AppError::validation(
+            "env",
+            format!("duplicated variable: {}", dup.name),
+        ));
+    }
+    Ok(())
+}
+
+/// Versión de Postgres ofrecida por la plataforma.
+pub fn postgres_version(version: &str) -> AppResult<()> {
+    if POSTGRES_VERSIONS.contains(&version) {
+        Ok(())
+    } else {
+        Err(AppError::validation(
+            "version",
+            format!("must be one of {}", POSTGRES_VERSIONS.join(", ")),
+        ))
+    }
+}
+
+/// Tamaño de volumen entre 1Gi y 20Gi (p. ej. `5Gi`).
+pub fn storage(value: &str) -> AppResult<()> {
+    let ok = value
+        .strip_suffix("Gi")
+        .and_then(|n| n.parse::<u32>().ok())
+        .is_some_and(|n| (1..=20).contains(&n));
+    if ok {
+        Ok(())
+    } else {
+        Err(AppError::validation(
+            "storage",
+            "must be between 1Gi and 20Gi",
+        ))
+    }
+}
+
+/// Máximo de rutas por App.
+pub const MAX_ROUTES: usize = 10;
+
+/// Valida las rutas de una App (sin revisar que las Apps de destino existan).
+pub fn routes(app: &str, routes: &[Route]) -> AppResult<()> {
+    if routes.len() > MAX_ROUTES {
+        return Err(AppError::validation(
+            "routes",
+            format!("at most {MAX_ROUTES} routes"),
+        ));
+    }
+    let mut seen = HashSet::new();
+    for route in routes {
+        let path = route.path.as_str();
+        let valid_path = path.len() >= 2
+            && path.len() <= 64
+            && path.starts_with('/')
+            && !path.ends_with('/')
+            && !path.contains("//")
+            && path
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"/-_.".contains(&b));
+        if !valid_path {
+            return Err(AppError::validation(
+                "routes",
+                format!("invalid path {path:?}: use something like /api"),
+            ));
+        }
+        if !seen.insert(path) {
+            return Err(AppError::validation(
+                "routes",
+                format!("duplicated path {path}"),
+            ));
+        }
+        if route.app == app {
+            return Err(AppError::validation(
+                "routes",
+                "a route must point to another app",
+            ));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -129,7 +211,63 @@ mod tests {
         let bad_env = [EnvVar {
             name: "1BAD".into(),
             value: String::new(),
+            secret: false,
         }];
         assert!(app_spec("nginx", 80, 1, &bad_env).is_err());
+    }
+
+    fn route(path: &str, app: &str) -> Route {
+        Route {
+            path: path.into(),
+            app: app.into(),
+            strip_prefix: false,
+        }
+    }
+
+    #[test]
+    fn route_rules() {
+        assert!(
+            routes(
+                "web",
+                &[route("/api", "server"), route("/v1/static", "cdn")]
+            )
+            .is_ok()
+        );
+        for bad in ["/", "api", "/api/", "/a//b", "/api?x=1", "/ api"] {
+            assert!(
+                routes("web", &[route(bad, "server")]).is_err(),
+                "{bad} should be invalid"
+            );
+        }
+        assert!(
+            routes("web", &[route("/api", "web")]).is_err(),
+            "self route"
+        );
+        assert!(
+            routes("web", &[route("/api", "a"), route("/api", "b")]).is_err(),
+            "duplicated"
+        );
+    }
+
+    #[test]
+    fn database_options() {
+        assert!(postgres_version("17").is_ok());
+        assert!(postgres_version("9").is_err());
+        assert!(storage("1Gi").is_ok());
+        assert!(storage("20Gi").is_ok());
+        for bad in ["0Gi", "21Gi", "500Mi", "1G", "abc"] {
+            assert!(storage(bad).is_err(), "{bad} should be invalid");
+        }
+    }
+
+    #[test]
+    fn duplicated_env_names_are_rejected() {
+        let var = |n: &str| EnvVar {
+            name: n.into(),
+            value: String::new(),
+            secret: false,
+        };
+        assert!(app_spec("nginx", 80, 1, &[var("A"), var("B")]).is_ok());
+        assert!(app_spec("nginx", 80, 1, &[var("A"), var("A")]).is_err());
     }
 }

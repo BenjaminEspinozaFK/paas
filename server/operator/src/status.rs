@@ -73,6 +73,8 @@ mod tests {
             env: vec![],
             host: None,
             restarted_at: None,
+            database: None,
+            routes: vec![],
         };
         App::new("web", spec)
     }
