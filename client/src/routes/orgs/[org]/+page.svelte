@@ -3,6 +3,7 @@
 	import { page } from '$app/state';
 	import { api } from '#lib/api/client.ts';
 	import EmptyState from '#lib/components/EmptyState.svelte';
+	import InvitesPanel from '#lib/components/InvitesPanel.svelte';
 	import Modal from '#lib/components/Modal.svelte';
 	import { gradientFor, slugify } from '#lib/utils/format.ts';
 	import { i18n, t } from '#lib/i18n/index.svelte.ts';
@@ -218,6 +219,9 @@
 						</select>
 						<button class="btn-primary w-full">{t('common.add')}</button>
 					</form>
+				{/if}
+				{#if isAdmin}
+					<InvitesPanel org={slug} roles={assignable} />
 				{/if}
 				{#if mError}<p class="alert-error">{mError}</p>{/if}
 				<div class="card p-4 text-xs">

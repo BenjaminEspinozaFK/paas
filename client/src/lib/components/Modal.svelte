@@ -5,8 +5,9 @@
 		open = $bindable(false),
 		title,
 		description,
+		wide = false,
 		children
-	}: { open: boolean; title: string; description?: string; children: Snippet } = $props();
+	}: { open: boolean; title: string; description?: string; wide?: boolean; children: Snippet } = $props();
 
 	let dialog: HTMLDialogElement;
 
@@ -21,7 +22,7 @@
 	bind:this={dialog}
 	onclose={() => (open = false)}
 	onclick={(e) => e.target === dialog && (open = false)}
-	class="m-auto w-full max-w-lg rounded-2xl bg-white p-0 shadow-2xl backdrop:bg-zinc-950/40 backdrop:backdrop-blur-[2px]"
+	class="m-auto w-full {wide ? 'max-w-3xl' : 'max-w-lg'} rounded-2xl bg-white p-0 shadow-2xl backdrop:bg-zinc-950/40 backdrop:backdrop-blur-[2px]"
 >
 	{#if open}
 		<div class="p-6">

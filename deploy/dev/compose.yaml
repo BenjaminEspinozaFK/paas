@@ -14,5 +14,14 @@ services:
       test: ["CMD", "pg_isready", "-U", "paas"]
       interval: 2s
       retries: 15
+  # Proveedor OIDC de prueba: `make dex` (opcional).
+  dex:
+    image: ghcr.io/dexidp/dex:v2.46.1
+    profiles: [oidc]
+    command: ["dex", "serve", "/etc/dex/config.yaml"]
+    ports:
+      - "127.0.0.1:5556:5556"
+    volumes:
+      - ./dex.yaml:/etc/dex/config.yaml:ro
 volumes:
   paas-db:

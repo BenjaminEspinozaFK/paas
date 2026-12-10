@@ -5,9 +5,12 @@
 
 pub mod apps;
 pub mod auth;
+pub mod builds;
 pub mod databases;
 pub mod error;
 pub mod extract;
+pub mod invites;
+pub mod oidc;
 pub mod orgs;
 pub mod projects;
 pub mod users;

@@ -1,15 +1,16 @@
 //! Los bucles de reconciliación: llevan el cluster al estado que describe cada
-//! `App` y cada `Database`.
+//! `App`, `Database` y `Build` (este último en `builds.rs`).
 //!
 //! Se ejecutan cada vez que cambia el recurso o algo que le pertenece
 //! (Deployment, StatefulSet, Service, Ingress, pods), y además periódicamente.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures::StreamExt;
 use k8s_openapi::api::apps::v1::{Deployment, StatefulSet};
+use k8s_openapi::api::batch::v1::Job;
 use k8s_openapi::api::core::v1::{Pod, Secret, Service};
 use k8s_openapi::api::networking::v1::{Ingress, NetworkPolicy};
 use k8s_openapi::jiff::Timestamp;
@@ -19,14 +20,16 @@ use kube::runtime::reflector::ObjectRef;
 use kube::runtime::watcher;
 use kube::{Api, Client, Resource, ResourceExt};
 use paas_core::{
-    App, AppPhase, COMPONENT_LABEL, Database, DatabasePhase, DatabaseStatus, FIELD_MANAGER,
-    INSTANCE_LABEL, MANAGED_BY_LABEL, MANAGED_BY_VALUE, POSTGRES_PORT, database_secret_name,
+    App, AppIssue, AppPhase, AppStatus, Build, BuildPhase, BuildSummary, COMPONENT_LABEL, Database,
+    DatabasePhase, DatabaseStatus, FIELD_MANAGER, INSTANCE_LABEL, MANAGED_BY_LABEL,
+    MANAGED_BY_VALUE, POSTGRES_PORT, database_secret_name,
 };
 use serde_json::json;
+use tokio::sync::Mutex;
 use tracing::{info, warn};
 
 use crate::config::Config;
-use crate::{database, diagnose, resources, status};
+use crate::{builds, database, diagnose, resources, status};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -36,9 +39,13 @@ pub enum Error {
     MissingField(&'static str),
 }
 
-struct Context {
-    client: Client,
-    config: Config,
+pub struct Context {
+    pub client: Client,
+    pub config: Config,
+    /// Cliente HTTP para consultar repos git y la API de GitHub.
+    pub http: reqwest::Client,
+    /// Última revisión de la rama de cada App (para no consultar de más).
+    pub last_poll: Mutex<HashMap<String, Instant>>,
 }
 
 pub async fn run(client: Client, config: Config) -> anyhow::Result<()> {
@@ -48,6 +55,12 @@ pub async fn run(client: Client, config: Config) -> anyhow::Result<()> {
     if let Err(e) = apps.list(&ListParams::default().limit(1)).await {
         anyhow::bail!(
             "no se pudo listar Apps ({e}). ¿Instalaste los CRDs? Ejecuta `make install-crd`"
+        );
+    }
+    let builds = Api::<Build>::all(client.clone());
+    if let Err(e) = builds.list(&ListParams::default().limit(1)).await {
+        anyhow::bail!(
+            "no se pudo listar Builds ({e}). ¿Instalaste los CRDs? Ejecuta `make install-crd`"
         );
     }
     if let Err(e) = databases.list(&ListParams::default().limit(1)).await {
@@ -64,9 +77,12 @@ pub async fn run(client: Client, config: Config) -> anyhow::Result<()> {
         "{managed},{COMPONENT_LABEL}={}",
         database::DATABASE_COMPONENT
     ));
+    let builds_namespace = config.builds_namespace.clone();
     let ctx = Arc::new(Context {
         client: client.clone(),
         config,
+        http: paas_core::git::http_client(),
+        last_poll: Mutex::new(HashMap::new()),
     });
 
     info!("operator iniciado, esperando Apps y Databases…");
@@ -81,6 +97,12 @@ pub async fn run(client: Client, config: Config) -> anyhow::Result<()> {
             app_pods,
             owner_of_pod::<App>,
         )
+        // El estado de la App muestra su último build.
+        .watches(
+            builds.clone(),
+            watcher::Config::default(),
+            builds::app_of_build,
+        )
         .shutdown_on_signal()
         .run(reconcile_app, error_policy, ctx.clone())
         .for_each(|result| async move {
@@ -94,14 +116,14 @@ pub async fn run(client: Client, config: Config) -> anyhow::Result<()> {
 
     let database_controller = Controller::new(databases, watcher::Config::default())
         .owns(Api::<StatefulSet>::all(client.clone()), owned.clone())
-        .owns(Api::<Service>::all(client.clone()), owned)
+        .owns(Api::<Service>::all(client.clone()), owned.clone())
         .watches(
-            Api::<Pod>::all(client),
+            Api::<Pod>::all(client.clone()),
             database_pods,
             owner_of_pod::<Database>,
         )
         .shutdown_on_signal()
-        .run(reconcile_database, error_policy, ctx)
+        .run(reconcile_database, error_policy, ctx.clone())
         .for_each(|result| async move {
             match result {
                 Ok((obj, _)) => {
@@ -111,7 +133,22 @@ pub async fn run(client: Client, config: Config) -> anyhow::Result<()> {
             }
         });
 
-    futures::join!(app_controller, database_controller);
+    let build_controller = Controller::new(builds, watcher::Config::default())
+        // Los Jobs viven en otro namespace: se relacionan por etiquetas.
+        .watches(
+            Api::<Job>::namespaced(client.clone(), &builds_namespace),
+            owned.clone(),
+            builds::build_of_job,
+        )
+        .shutdown_on_signal()
+        .run(builds::reconcile_build, error_policy, ctx.clone())
+        .for_each(|result| async move {
+            if let Err(e) = result {
+                warn!(error = %e, "fallo de reconciliación de build");
+            }
+        });
+
+    futures::join!(app_controller, database_controller, build_controller);
     info!("operator detenido");
     Ok(())
 }
@@ -168,6 +205,25 @@ async fn reconcile_app(app: Arc<App>, ctx: Arc<Context>) -> Result<Action, Error
         .host_for(&name, &namespace, app.spec.host.as_deref());
     let client = &ctx.client;
 
+    // Apps que se construyen desde Git: build inicial y revisión de la rama.
+    let mut app_builds = builds::list_builds(&ctx, &namespace, &name).await?;
+    if let Some(created) = builds::ensure_source_builds(&ctx, &app, &app_builds).await {
+        app_builds.insert(0, created);
+    }
+    let latest_build = app_builds.first().map(builds::summary);
+    let poll_every = app
+        .spec
+        .source
+        .as_ref()
+        .filter(|s| s.auto_deploy && ctx.config.git_poll_seconds > 0)
+        .map(|_| ctx.config.git_poll_seconds.max(30));
+
+    if app.spec.image.is_empty() {
+        // Todavía no hay imagen (esperando el primer build): publicamos el
+        // Service y la URL, pero no hay réplicas que crear.
+        return waiting_for_image(&ctx, &app, &namespace, &host, &owner, latest_build).await;
+    }
+
     let deployment = Api::<Deployment>::namespaced(client.clone(), &namespace)
         .patch(
             &name,
@@ -206,6 +262,10 @@ async fn reconcile_app(app: Arc<App>, ctx: Arc<Context>) -> Result<Action, Error
         diagnosis,
         diagnose::restarts(&pods),
     );
+    let status = AppStatus {
+        latest_build,
+        ..status
+    };
     let settled = matches!(status.phase, Some(AppPhase::Running | AppPhase::Stopped));
     Api::<App>::namespaced(client.clone(), &namespace)
         .patch_status(
@@ -222,7 +282,70 @@ async fn reconcile_app(app: Arc<App>, ctx: Arc<Context>) -> Result<Action, Error
     // Mientras la App no esté estable revisamos seguido: algunos problemas
     // (como un puerto equivocado) se detectan por tiempo, no por un evento.
     let every = if settled { 300 } else { 15 };
+    let every = poll_every.map_or(every, |poll| every.min(poll));
     Ok(Action::requeue(Duration::from_secs(every)))
+}
+
+/// App sin imagen todavía: solo Service, rutas y estado según su build.
+async fn waiting_for_image(
+    ctx: &Context,
+    app: &App,
+    namespace: &str,
+    host: &str,
+    owner: &k8s_openapi::apimachinery::pkg::apis::meta::v1::OwnerReference,
+    latest_build: Option<BuildSummary>,
+) -> Result<Action, Error> {
+    let name = app.name_any();
+    Api::<Service>::namespaced(ctx.client.clone(), namespace)
+        .patch(
+            &name,
+            &apply(),
+            &Patch::Apply(resources::service(&name, namespace, owner)),
+        )
+        .await?;
+    apply_routing(
+        ctx,
+        namespace,
+        &name,
+        resources::routing(app, &name, namespace, host, owner, &ctx.config),
+    )
+    .await?;
+    ensure_isolation(ctx, namespace).await?;
+
+    let (phase, issue, message) = match latest_build.as_ref().map(|b| b.phase) {
+        Some(BuildPhase::Failed) => (
+            AppPhase::Failed,
+            Some(AppIssue::BuildFailed),
+            Some("the first build failed; see the build logs".to_string()),
+        ),
+        Some(_) => (AppPhase::Building, None, None),
+        None => (
+            AppPhase::Pending,
+            None,
+            Some("waiting for the first build".to_string()),
+        ),
+    };
+    let status = AppStatus {
+        phase: Some(phase),
+        url: Some(ctx.config.url_for(host)),
+        issue,
+        message,
+        observed_generation: app.metadata.generation,
+        latest_build,
+        ..Default::default()
+    };
+    Api::<App>::namespaced(ctx.client.clone(), namespace)
+        .patch_status(
+            &name,
+            &apply(),
+            &Patch::Apply(json!({
+                "apiVersion": App::api_version(&()),
+                "kind": App::kind(&()),
+                "status": status,
+            })),
+        )
+        .await?;
+    Ok(Action::requeue(Duration::from_secs(15)))
 }
 
 /// Aplica el Ingress principal y los de las rutas, y borra los de rutas que

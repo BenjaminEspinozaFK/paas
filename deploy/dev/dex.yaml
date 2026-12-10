@@ -1,0 +1,27 @@
+# Proveedor OIDC de desarrollo (Dex) para probar el login con SSO.
+# Usuarios de prueba (contraseña: clave-de-prueba):
+#   maria@uct.cl     → dominio permitido (PAAS_OIDC_ALLOWED_DOMAINS=uct.cl)
+#   pedro@gmail.com  → dominio no permitido: solo entra con invitación
+issuer: http://127.0.0.1:5556/dex
+storage:
+  type: memory
+web:
+  http: 0.0.0.0:5556
+oauth2:
+  skipApprovalScreen: true
+staticClients:
+  - id: paas
+    name: paas
+    secret: paas-dev-secret
+    redirectURIs:
+      - http://127.0.0.1:8090/api/v1/auth/oidc/callback
+enablePasswordDB: true
+staticPasswords:
+  - email: maria@uct.cl
+    hash: "$2b$10$aomhGTkxCY1Wd19kYJII5OCeaODp.9LjBy8vqPoJzcQTQP0JNNudq"
+    username: María González
+    userID: 2f6b9f0e-1c4a-4f7e-9a51-6d1f6c8f4a01
+  - email: pedro@gmail.com
+    hash: "$2b$10$aomhGTkxCY1Wd19kYJII5OCeaODp.9LjBy8vqPoJzcQTQP0JNNudq"
+    username: Pedro Soto
+    userID: 7c3e2a91-8b5d-4c2f-a1e3-9f8d7b6a5c40

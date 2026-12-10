@@ -1,7 +1,10 @@
 //! Modelos del dominio. También definen la forma del JSON que ve el frontend
 //! (`camelCase`), así que cambiar un campo aquí es cambiar el contrato de la API.
 
-use paas_core::{App, AppIssue, AppPhase, Database, DatabaseEngine, DatabasePhase, EnvVar, Route};
+use paas_core::{
+    App, AppIssue, AppPhase, Build, BuildPhase, BuildSummary, BuildTrigger, Database,
+    DatabaseEngine, DatabasePhase, EnvVar, GitSource, Route,
+};
 use serde::Serialize;
 use time::OffsetDateTime;
 use uuid::Uuid;
@@ -73,6 +76,40 @@ pub struct Project {
     pub created_at: OffsetDateTime,
 }
 
+/// Invitación por link (sin el token: ese solo se muestra al crearla).
+#[derive(Debug, Serialize, sqlx::FromRow)]
+#[serde(rename_all = "camelCase")]
+pub struct Invite {
+    pub id: Uuid,
+    pub role: String,
+    pub max_uses: Option<i32>,
+    pub uses: i32,
+    #[serde(with = "time::serde::rfc3339")]
+    pub expires_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+}
+
+/// Invitación recién creada: incluye el token (única vez que se ve).
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreatedInvite {
+    #[serde(flatten)]
+    pub invite: Invite,
+    pub token: String,
+}
+
+/// Lo que ve quien abre un link de invitación.
+#[derive(Debug, Serialize, sqlx::FromRow)]
+#[serde(rename_all = "camelCase")]
+pub struct InvitePreview {
+    pub org_slug: String,
+    pub org_name: String,
+    pub role: String,
+    #[serde(with = "time::serde::rfc3339")]
+    pub expires_at: OffsetDateTime,
+}
+
 /// Estado de la sesión que consulta la UI al cargar.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -80,6 +117,8 @@ pub struct AuthStatus {
     /// `true` si todavía no existe ningún usuario (primera instalación).
     pub needs_setup: bool,
     pub user: Option<User>,
+    /// Nombre del proveedor OIDC, si está configurado (para el botón de login).
+    pub oidc: Option<String>,
 }
 
 /// Una App tal como la ve la UI.
@@ -95,6 +134,9 @@ pub struct AppView {
     pub host: Option<String>,
     /// Base de datos conectada.
     pub database: Option<String>,
+    /// Repositorio desde el que se construye (si no usa una imagen fija).
+    pub source: Option<GitSource>,
+    pub latest_build: Option<BuildSummary>,
     pub routes: Vec<Route>,
     pub phase: AppPhase,
     pub url: Option<String>,
@@ -160,6 +202,8 @@ impl From<&App> for AppView {
                 .collect(),
             host: app.spec.host.clone(),
             database: app.spec.database.clone(),
+            source: app.spec.source.clone(),
+            latest_build: app.status.as_ref().and_then(|s| s.latest_build.clone()),
             routes: app.spec.routes.clone(),
             phase,
             url: status.url,
@@ -226,6 +270,60 @@ pub struct DatabaseCredentials {
     pub password: String,
     pub database: String,
     pub url: String,
+}
+
+/// Un build tal como lo ve la UI.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BuildView {
+    pub name: String,
+    pub app: String,
+    pub repo: String,
+    pub branch: String,
+    pub commit: String,
+    pub trigger: BuildTrigger,
+    pub phase: BuildPhase,
+    pub message: Option<String>,
+    pub author: Option<String>,
+    /// Por qué falló, si falló.
+    pub error: Option<String>,
+    /// RFC 3339.
+    pub created_at: Option<String>,
+    pub started_at: Option<String>,
+    pub finished_at: Option<String>,
+}
+
+impl From<&Build> for BuildView {
+    fn from(build: &Build) -> Self {
+        use kube::ResourceExt;
+        let status = build.status.clone().unwrap_or_default();
+        Self {
+            name: build.name_any(),
+            app: build.spec.app.clone(),
+            repo: build.spec.repo.clone(),
+            branch: build.spec.branch.clone(),
+            commit: build.spec.commit.clone(),
+            trigger: build.spec.trigger,
+            phase: status.phase.unwrap_or(BuildPhase::Pending),
+            message: build.spec.message.clone(),
+            author: build.spec.author.clone(),
+            error: status.message,
+            created_at: build
+                .metadata
+                .creation_timestamp
+                .as_ref()
+                .map(|t| t.0.to_string()),
+            started_at: status.started_at,
+            finished_at: status.finished_at,
+        }
+    }
+}
+
+/// Cambio observado en los builds de un proyecto (stream en vivo).
+#[derive(Debug)]
+pub enum BuildEvent {
+    Upsert(Box<Build>),
+    Deleted(String),
 }
 
 /// Cambio observado en las bases de un proyecto (stream en vivo).

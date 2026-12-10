@@ -185,22 +185,31 @@ fn running_app_container(pod: &Pod) -> Option<i32> {
         .map(|c| c.restart_count)
 }
 
-/// Reinicios del contenedor de la App, si alguna vez se cayó.
+/// Reinicios del contenedor de la App, si se cayó y eso todavía importa: no
+/// está listo (se está cayendo ahora) o se cayó hace menos de 15 minutos.
+/// Así no mostramos caídas viejas, como las de un reinicio del nodo.
 fn crashed_before(pod: &Pod) -> Option<i32> {
+    let recent = k8s_openapi::jiff::Timestamp::now().as_second() - RECENT_CRASH_SECONDS;
     pod.status
         .as_ref()?
         .container_statuses
         .iter()
         .flatten()
         .find(|c| {
+            let finished = c
+                .last_state
+                .as_ref()
+                .and_then(|s| s.terminated.as_ref())
+                .map(|t| t.finished_at.as_ref().map_or(i64::MAX, |f| f.0.as_second()));
             c.name == APP_CONTAINER
                 && c.restart_count > 0
-                && c.last_state
-                    .as_ref()
-                    .is_some_and(|s| s.terminated.is_some())
+                && finished.is_some_and(|at| !c.ready || at >= recent)
         })
         .map(|c| c.restart_count)
 }
+
+/// Una caída anterior se muestra si ocurrió hace menos de esto (segundos).
+const RECENT_CRASH_SECONDS: i64 = 15 * 60;
 
 /// Envía las últimas líneas del intento anterior de un contenedor caído.
 async fn previous_attempt(pods: &Api<Pod>, pod: &str, tx: &mpsc::Sender<LogEvent>) {

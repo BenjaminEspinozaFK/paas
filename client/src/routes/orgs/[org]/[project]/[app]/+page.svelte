@@ -3,13 +3,15 @@
 	import { page } from '$app/state';
 	import { tick } from 'svelte';
 	import { api, projectPath } from '#lib/api/client.ts';
+	import DeploymentsSection from '#lib/components/DeploymentsSection.svelte';
 	import EnvEditor from '#lib/components/EnvEditor.svelte';
+	import SourceFields from '#lib/components/SourceFields.svelte';
 	import RoutesEditor from '#lib/components/RoutesEditor.svelte';
 	import Modal from '#lib/components/Modal.svelte';
 	import StatusBadge from '#lib/components/StatusBadge.svelte';
 	import { i18n, t } from '#lib/i18n/index.svelte.ts';
 	import { LogStream, ProjectLive } from '#lib/stores/live.svelte.ts';
-	import { can, type AppView, type EnvVar, type Org, type Route } from '#lib/api/types.ts';
+	import { can, type AppView, type EnvVar, type GitSource, type Org, type Route } from '#lib/api/types.ts';
 
 	const orgSlug = $derived(page.params.org as string);
 	const projectSlug = $derived(page.params.project as string);
@@ -44,6 +46,8 @@
 	let env = $state<EnvVar[]>([]);
 	let database = $state('');
 	let routes = $state<Route[]>([]);
+	/** Repositorio, si la app se construye desde Git. */
+	let source = $state<GitSource | null>(null);
 	/** Variables secretas que ya tienen valor guardado (el campo vacío = no cambiar). */
 	let savedSecrets = $state(new Set<string>());
 	let snapshot = $state('');
@@ -58,7 +62,8 @@
 			port,
 			env: env.map((v) => ({ name: v.name, value: v.value, secret: !!v.secret })),
 			database,
-			routes: routes.map((r) => ({ path: r.path, app: r.app, stripPrefix: !!r.stripPrefix }))
+			routes: routes.map((r) => ({ path: r.path, app: r.app, stripPrefix: !!r.stripPrefix })),
+			source
 		});
 
 	function resetForm(a: AppView) {
@@ -69,6 +74,7 @@
 		savedSecrets = new Set(a.env.filter((v) => v.secret).map((v) => v.name));
 		database = a.database ?? '';
 		routes = a.routes.map((r) => ({ ...r, stripPrefix: !!r.stripPrefix }));
+		source = a.source ? { ...a.source } : null;
 		snapshot = formState();
 		formLoadedFor = a.name;
 	}
@@ -81,6 +87,8 @@
 	/** Apps del proyecto a las que esta puede enviar rutas. */
 	const routeTargets = $derived((live?.apps ?? []).map((a) => a.name).filter((n) => n !== appName));
 	const host = $derived(app?.url?.replace(/^https?:\/\//, '') ?? null);
+	/** Builds de esta app, en vivo. */
+	const appBuilds = $derived((live?.builds ?? []).filter((b) => b.app === appName));
 
 	async function save(e: SubmitEvent) {
 		e.preventDefault();
@@ -88,7 +96,7 @@
 		formError = null;
 		try {
 			const updated = await api.patch<AppView>(appPath, {
-				image,
+				...(source ? { source } : { image }),
 				port,
 				env: env.filter((v) => v.name.trim()),
 				database: database || null,
@@ -185,7 +193,13 @@
 				<h1 class="truncate text-2xl font-semibold tracking-tight">{app.name}</h1>
 				<StatusBadge phase={app.phase} size="md" />
 			</div>
-			<p class="mt-1 truncate font-mono text-sm text-zinc-500">{app.image}</p>
+			<p class="mt-1 truncate font-mono text-sm text-zinc-500">
+				{#if app.source}
+					⎇ {app.source.repo.replace('https://', '')} · {app.source.branch}{app.latestBuild ? ` @ ${app.latestBuild.commit.slice(0, 7)}` : ''}
+				{:else}
+					{app.image}
+				{/if}
+			</p>
 		</div>
 		{#if app.url && app.phase !== 'Stopped'}
 			<a class="btn-primary" href={app.url} target="_blank" rel="noopener noreferrer">
@@ -213,7 +227,11 @@
 						{:else if canEdit && app.issue === 'ImagePullFailed'}
 							<button class="btn-secondary py-1.5" onclick={() => focusField('image')}>{t('app.fixImage')}</button>
 						{/if}
-						{#if app.issue !== 'ImagePullFailed'}
+						{#if app.issue === 'BuildFailed'}
+							<button class="btn-secondary py-1.5" onclick={() => document.getElementById('deployments')?.scrollIntoView({ behavior: 'smooth' })}>
+								{t('build.title')} ↓
+							</button>
+						{:else if app.issue !== 'ImagePullFailed'}
 							<button class="btn-ghost py-1.5" onclick={() => document.getElementById('logs')?.scrollIntoView({ behavior: 'smooth' })}>
 								{t('app.seeLogs')} ↓
 							</button>
@@ -227,6 +245,11 @@
 					{/if}
 				</div>
 			</div>
+		</div>
+	{:else if app.phase === 'Building'}
+		<div class="mb-6 flex items-center gap-3 rounded-lg border border-violet-200 bg-violet-50 px-4 py-3 text-sm text-violet-800">
+			<span class="size-2 animate-pulse rounded-full bg-violet-500"></span>
+			{t('build.firstBuildRunning')}
 		</div>
 	{:else if app.phase === 'Stopped'}
 		<div class="mb-6 rounded-lg border border-zinc-200 bg-zinc-100 px-3 py-2 text-sm text-zinc-600">{t('app.stoppedHint')}</div>
@@ -295,6 +318,11 @@
 		</div>
 	</div>
 
+	<!-- Despliegues (apps que se construyen desde Git) -->
+	{#if app.source}
+		<DeploymentsSection {app} builds={appBuilds} {appPath} {canEdit} />
+	{/if}
+
 	<!-- Logs -->
 	<section id="logs" class="mb-6 scroll-mt-20 overflow-hidden rounded-xl border border-zinc-800 bg-zinc-950 shadow-sm">
 		<div class="flex items-center justify-between border-b border-zinc-800 px-4 py-2.5">
@@ -339,16 +367,24 @@
 			<h2 class="font-semibold">{t('app.config')}</h2>
 		</div>
 		<div class="space-y-5 px-5 py-5">
-			<div class="grid gap-4 sm:grid-cols-[1fr_140px]">
-				<div>
-					<label class="label" for="image">{t('app.image')}</label>
-					<input id="image" class="input font-mono" bind:value={image} disabled={!canEdit} required spellcheck="false" />
-				</div>
-				<div>
+			{#if source}
+				<SourceFields bind:source disabled={!canEdit} idPrefix="cfg-src" />
+				<div class="w-40">
 					<label class="label" for="port">{t('app.port')}</label>
 					<input id="port" class="input" type="number" min="1" max="65535" bind:value={port} disabled={!canEdit} required />
 				</div>
-			</div>
+			{:else}
+				<div class="grid gap-4 sm:grid-cols-[1fr_140px]">
+					<div>
+						<label class="label" for="image">{t('app.image')}</label>
+						<input id="image" class="input font-mono" bind:value={image} disabled={!canEdit} required spellcheck="false" />
+					</div>
+					<div>
+						<label class="label" for="port">{t('app.port')}</label>
+						<input id="port" class="input" type="number" min="1" max="65535" bind:value={port} disabled={!canEdit} required />
+					</div>
+				</div>
+			{/if}
 			<div>
 				<span class="label">{t('app.env')}</span>
 				<EnvEditor bind:env disabled={!canEdit} {savedSecrets} />

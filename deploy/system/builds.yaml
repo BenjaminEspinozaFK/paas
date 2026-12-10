@@ -1,0 +1,21 @@
+# Namespace donde corren los builds (BuildKit sin root). Necesita Pod Security
+# "privileged" porque BuildKit requiere seccomp/AppArmor sin confinar; por eso
+# los builds NO corren en los namespaces de los proyectos.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: paas-builds
+  labels:
+    app.kubernetes.io/managed-by: paas
+    pod-security.kubernetes.io/enforce: privileged
+---
+# Nadie puede conectarse a un build en curso (solo necesitan salir a internet
+# para clonar el repo y al registry para publicar la imagen).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: deny-ingress
+  namespace: paas-builds
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]

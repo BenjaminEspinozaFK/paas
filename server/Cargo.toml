@@ -33,4 +33,18 @@ argon2 = "0.5"
 sha2 = "0.10"
 base64 = "0.22"
 rand = "0.9"
+# HTTP saliente (GitHub, repos git). TLS con rustls + ring, igual que kube.
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "json", "form", "http2"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+ring = "0.17"
+hmac = "0.12"
+# Solo para tests: generar claves RSA de prueba en memoria (ring no genera RSA).
+rsa = "0.9"
+rand_core_06 = { package = "rand_core", version = "0.6", features = ["getrandom"] }
 time = { version = "0.3", features = ["serde-well-known"] }
+
+# Generar claves RSA en los tests es lento sin optimizar.
+[profile.dev.package.num-bigint-dig]
+opt-level = 3
+[profile.dev.package.rsa]
+opt-level = 3

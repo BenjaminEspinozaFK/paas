@@ -56,6 +56,7 @@ pub fn compute(
         message,
         restarts,
         observed_generation: app.metadata.generation,
+        latest_build: None,
     }
 }
 
@@ -68,6 +69,7 @@ mod tests {
     fn app(replicas: i32) -> App {
         let spec = AppSpec {
             image: "x".into(),
+            source: None,
             port: 80,
             replicas,
             env: vec![],
