@@ -1,7 +1,7 @@
 // Datos en vivo vía Server-Sent Events.
 
 import { streamUrl } from '../api/client.ts';
-import type { AppView, DatabaseView } from '../api/types.ts';
+import type { AppView, BuildView, DatabaseView } from '../api/types.ts';
 
 /**
  * Estado en vivo de las apps de un proyecto.
@@ -11,6 +11,8 @@ export class ProjectLive {
 	apps = $state<AppView[]>([]);
 	databases = $state<DatabaseView[]>([]);
 	databasesLoaded = $state(false);
+	/** Builds del proyecto (los envía el servidor al conectar y con cada cambio). */
+	builds = $state<BuildView[]>([]);
 	connected = $state(false);
 	loaded = $state(false);
 	#source: EventSource | null = null;
@@ -63,6 +65,14 @@ export class ProjectLive {
 		source.addEventListener('database-deleted', (e) => {
 			this.databases = this.databases.filter((d) => d.name !== e.data);
 		});
+
+		source.addEventListener('build', (e) => {
+			const build: BuildView = JSON.parse(e.data);
+			this.builds = newestFirst([...this.builds.filter((b) => b.name !== build.name), build]);
+		});
+		source.addEventListener('build-deleted', (e) => {
+			this.builds = this.builds.filter((b) => b.name !== e.data);
+		});
 	}
 
 	stop() {
@@ -76,6 +86,9 @@ export class ProjectLive {
 		this.apps = sorted([...this.apps.filter((a) => a.name !== app.name), app]);
 	}
 }
+
+const newestFirst = (builds: BuildView[]) =>
+	builds.sort((a, b) => (b.createdAt ?? '').localeCompare(a.createdAt ?? ''));
 
 const sorted = <T extends { name: string }>(items: T[]) =>
 	items.sort((a, b) => a.name.localeCompare(b.name));
@@ -131,6 +144,38 @@ export class LogStream {
 
 	clear() {
 		this.lines = [];
+	}
+
+	stop() {
+		this.#source?.close();
+		this.#source = null;
+	}
+}
+
+/** Logs de un build. El servidor envía `end` al terminar: cerramos la conexión
+ * (si no, el navegador reconectaría y repetiría el log completo). */
+export class BuildLogStream {
+	lines = $state<string[]>([]);
+	unavailable = $state(false);
+	ended = $state(false);
+	#source: EventSource | null = null;
+
+	start(path: string) {
+		this.stop();
+		this.lines = [];
+		this.unavailable = false;
+		this.ended = false;
+		const source = new EventSource(streamUrl(path));
+		this.#source = source;
+		source.addEventListener('log', (e) => {
+			const next = [...this.lines, e.data];
+			this.lines = next.length > MAX_LINES ? next.slice(-MAX_LINES) : next;
+		});
+		source.addEventListener('unavailable', () => (this.unavailable = true));
+		source.addEventListener('end', () => {
+			this.ended = true;
+			this.stop();
+		});
 	}
 
 	stop() {

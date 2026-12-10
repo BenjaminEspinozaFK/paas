@@ -3,9 +3,15 @@
 //! Este crate no habla con Kubernetes: solo define *qué* es una App.
 //! El operator y la API lo usan para que ambos hablen exactamente el mismo idioma.
 
+mod build;
 pub mod cluster;
 mod database;
+#[cfg(feature = "net")]
+pub mod git;
+#[cfg(feature = "net")]
+pub mod github;
 
+pub use build::*;
 pub use database::*;
 
 use std::collections::BTreeMap;
@@ -54,8 +60,14 @@ pub fn app_env_secret_name(app: &str) -> String {
 #[serde(rename_all = "camelCase")]
 pub struct AppSpec {
     /// Imagen OCI a desplegar, por ejemplo `ghcr.io/usuario/mi-app:latest`.
-    #[schemars(length(min = 1))]
+    /// Si la App tiene `source`, la escribe la plataforma tras cada build
+    /// (vacía hasta que termina el primero).
+    #[serde(default)]
     pub image: String,
+
+    /// Repositorio Git desde el que la plataforma construye la imagen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<GitSource>,
 
     /// Puerto en el que la aplicación escucha dentro del contenedor.
     #[serde(default = "default_port")]
@@ -93,6 +105,42 @@ pub struct AppSpec {
 
 fn default_port() -> i32 {
     8080
+}
+
+/// De dónde construir la imagen de una App.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct GitSource {
+    /// URL HTTPS del repositorio, por ejemplo `https://github.com/usuario/repo`.
+    #[schemars(length(min = 1))]
+    pub repo: String,
+    #[serde(default = "default_branch")]
+    pub branch: String,
+    /// Carpeta del repo que se usa como contexto del build (`.` = la raíz).
+    #[serde(default = "default_context")]
+    pub context: String,
+    /// Ruta del Dockerfile, relativa a `context`.
+    #[serde(default = "default_dockerfile")]
+    pub dockerfile: String,
+    /// Construir y desplegar solo cada vez que cambia la rama.
+    #[serde(default = "default_true")]
+    pub auto_deploy: bool,
+}
+
+fn default_branch() -> String {
+    "main".to_string()
+}
+
+fn default_context() -> String {
+    ".".to_string()
+}
+
+fn default_dockerfile() -> String {
+    "Dockerfile".to_string()
+}
+
+fn default_true() -> bool {
+    true
 }
 
 fn default_replicas() -> i32 {
@@ -153,6 +201,18 @@ pub struct AppStatus {
     /// `metadata.generation` del spec que el operator ya procesó.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub observed_generation: Option<i64>,
+    /// Último build de la App (si se construye desde Git).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest_build: Option<BuildSummary>,
+}
+
+/// Resumen del último build, para mostrarlo junto al estado de la App.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BuildSummary {
+    pub name: String,
+    pub commit: String,
+    pub phase: BuildPhase,
 }
 
 /// Fase de alto nivel de una App, pensada para mostrarse directamente en la UI.
@@ -168,6 +228,8 @@ pub enum AppPhase {
     Stopped,
     /// Kubernetes no logró desplegarla.
     Failed,
+    /// Construyendo la primera imagen desde Git (todavía no hay nada que correr).
+    Building,
 }
 
 /// Problemas que el operator sabe reconocer en las réplicas de una App.
@@ -188,6 +250,8 @@ pub enum AppIssue {
     Unschedulable,
     /// El despliegue no terminó dentro del plazo.
     DeployTimeout,
+    /// El build desde Git falló y no hay ninguna imagen anterior que correr.
+    BuildFailed,
 }
 
 /// Etiquetas que identifican los recursos que pertenecen a una App.
@@ -207,6 +271,7 @@ mod tests {
     #[test]
     fn spec_applies_defaults() {
         let spec: AppSpec = serde_json::from_str(r#"{"image":"nginx"}"#).unwrap();
+        assert_eq!(spec.source, None);
         assert_eq!(spec.port, 8080);
         assert_eq!(spec.replicas, 1);
         assert!(spec.env.is_empty());
@@ -222,6 +287,15 @@ mod tests {
         assert_eq!(crd.spec.group, API_GROUP);
         assert_eq!(crd.spec.names.kind, "App");
         assert_eq!(crd.spec.scope, "Namespaced");
+    }
+
+    #[test]
+    fn git_source_defaults() {
+        let src: GitSource = serde_json::from_str(r#"{"repo":"https://github.com/a/b"}"#).unwrap();
+        assert_eq!(src.branch, "main");
+        assert_eq!(src.context, ".");
+        assert_eq!(src.dockerfile, "Dockerfile");
+        assert!(src.auto_deploy);
     }
 
     #[test]

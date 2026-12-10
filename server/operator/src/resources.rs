@@ -356,6 +356,7 @@ mod tests {
             "web",
             AppSpec {
                 image: "ghcr.io/acme/web:1.0".into(),
+                source: None,
                 port: 3000,
                 replicas: 2,
                 env: vec![AppEnvVar {

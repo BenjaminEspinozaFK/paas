@@ -1,7 +1,11 @@
 //! Configuración del operator, leída desde variables de entorno.
 //! Nada específico de una instalación (dominios, clases de ingress…) va en el código.
 
+use std::sync::Arc;
+
 use anyhow::Context as _;
+use paas_core::DEFAULT_REGISTRY;
+use paas_core::github::GitHubApp;
 
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -18,6 +22,17 @@ pub struct Config {
     pub ingress_namespace: String,
     /// Controlador de ingress (`traefik` habilita quitar prefijos en las rutas).
     pub ingress_controller: String,
+    /// Registry donde se publican las imágenes construidas.
+    pub registry: String,
+    /// El registry habla HTTP (registry interno de desarrollo).
+    pub registry_insecure: bool,
+    /// Namespace donde corren los Jobs de build.
+    pub builds_namespace: String,
+    pub buildkit_image: String,
+    /// Cada cuánto revisar las ramas con autodeploy (0 = no revisar; solo webhook).
+    pub git_poll_seconds: u64,
+    /// GitHub App para repos privados (opcional).
+    pub github: Option<Arc<GitHubApp>>,
 }
 
 impl Config {
@@ -37,6 +52,16 @@ impl Config {
             public_port,
             ingress_namespace: env_or("PAAS_INGRESS_NAMESPACE", "traefik"),
             ingress_controller: env_or("PAAS_INGRESS_CONTROLLER", "traefik"),
+            registry: env_or("PAAS_REGISTRY", DEFAULT_REGISTRY),
+            registry_insecure: env_or("PAAS_REGISTRY_INSECURE", "true") == "true",
+            builds_namespace: env_or("PAAS_BUILDS_NAMESPACE", "paas-builds"),
+            buildkit_image: env_or("PAAS_BUILDKIT_IMAGE", "moby/buildkit:v0.35.1-rootless"),
+            git_poll_seconds: env_or("PAAS_GIT_POLL_SECONDS", "60")
+                .parse()
+                .context("PAAS_GIT_POLL_SECONDS debe ser un número")?,
+            github: paas_core::github::from_env()
+                .map_err(|e| anyhow::anyhow!("GitHub App: {e}"))?
+                .map(Arc::new),
         })
     }
 
@@ -77,6 +102,12 @@ pub(crate) fn test_config() -> Config {
         public_port: Some(8080),
         ingress_namespace: "traefik".into(),
         ingress_controller: "traefik".into(),
+        registry: "reg:5000".into(),
+        registry_insecure: true,
+        builds_namespace: "paas-builds".into(),
+        buildkit_image: "moby/buildkit:test".into(),
+        git_poll_seconds: 60,
+        github: None,
     }
 }
 

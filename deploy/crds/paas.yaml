@@ -72,8 +72,11 @@ spec:
                 nullable: true
                 type: string
               image:
-                description: Imagen OCI a desplegar, por ejemplo `ghcr.io/usuario/mi-app:latest`.
-                minLength: 1
+                default: ''
+                description: |-
+                  Imagen OCI a desplegar, por ejemplo `ghcr.io/usuario/mi-app:latest`.
+                  Si la App tiene `source`, la escribe la plataforma tras cada build
+                  (vacía hasta que termina el primero).
                 type: string
               port:
                 default: 8080
@@ -118,8 +121,32 @@ spec:
                   - path
                   type: object
                 type: array
-            required:
-            - image
+              source:
+                description: Repositorio Git desde el que la plataforma construye la imagen.
+                nullable: true
+                properties:
+                  autoDeploy:
+                    default: true
+                    description: Construir y desplegar solo cada vez que cambia la rama.
+                    type: boolean
+                  branch:
+                    default: main
+                    type: string
+                  context:
+                    default: .
+                    description: Carpeta del repo que se usa como contexto del build (`.` = la raíz).
+                    type: string
+                  dockerfile:
+                    default: Dockerfile
+                    description: Ruta del Dockerfile, relativa a `context`.
+                    type: string
+                  repo:
+                    description: URL HTTPS del repositorio, por ejemplo `https://github.com/usuario/repo`.
+                    minLength: 1
+                    type: string
+                required:
+                - repo
+                type: object
             type: object
           status:
             description: Lo que el operator observa del estado real de la App.
@@ -137,8 +164,29 @@ spec:
                 - ConfigError
                 - Unschedulable
                 - DeployTimeout
+                - BuildFailed
                 nullable: true
                 type: string
+              latestBuild:
+                description: Último build de la App (si se construye desde Git).
+                nullable: true
+                properties:
+                  commit:
+                    type: string
+                  name:
+                    type: string
+                  phase:
+                    enum:
+                    - Pending
+                    - Running
+                    - Succeeded
+                    - Failed
+                    type: string
+                required:
+                - commit
+                - name
+                - phase
+                type: object
               message:
                 description: Detalle técnico del estado (por ejemplo, el mensaje de Kubernetes).
                 nullable: true
@@ -156,6 +204,7 @@ spec:
                 - Running
                 - Stopped
                 - Failed
+                - Building
                 nullable: true
                 type: string
               readyReplicas:
@@ -250,6 +299,7 @@ spec:
                 - ConfigError
                 - Unschedulable
                 - DeployTimeout
+                - BuildFailed
                 nullable: true
                 type: string
               message:
@@ -275,6 +325,117 @@ spec:
         required:
         - spec
         title: Database
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: builds.paas.dev
+spec:
+  group: paas.dev
+  names:
+    kind: Build
+    plural: builds
+    shortNames:
+    - pbuild
+    singular: build
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.app
+      name: App
+      type: string
+    - jsonPath: .spec.commit
+      name: Commit
+      type: string
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: Auto-generated derived type for BuildSpec via `CustomResource`
+        properties:
+          spec:
+            properties:
+              app:
+                description: App del mismo namespace que recibe la imagen.
+                type: string
+              author:
+                nullable: true
+                type: string
+              branch:
+                type: string
+              commit:
+                description: Commit completo (40 caracteres) que se construye.
+                type: string
+              context:
+                type: string
+              dockerfile:
+                type: string
+              image:
+                description: Imagen de destino (registry/namespace/app:tag).
+                type: string
+              message:
+                description: Mensaje del commit, si se conoce.
+                nullable: true
+                type: string
+              repo:
+                type: string
+              trigger:
+                description: Qué originó el build.
+                enum:
+                - Manual
+                - Push
+                - Poll
+                type: string
+            required:
+            - app
+            - branch
+            - commit
+            - context
+            - dockerfile
+            - image
+            - repo
+            - trigger
+            type: object
+          status:
+            nullable: true
+            properties:
+              finishedAt:
+                nullable: true
+                type: string
+              job:
+                description: Job que ejecuta el build (en el namespace de builds).
+                nullable: true
+                type: string
+              message:
+                nullable: true
+                type: string
+              phase:
+                enum:
+                - Pending
+                - Running
+                - Succeeded
+                - Failed
+                - null
+                nullable: true
+                type: string
+              startedAt:
+                description: RFC 3339.
+                nullable: true
+                type: string
+            type: object
+        required:
+        - spec
+        title: Build
         type: object
     served: true
     storage: true

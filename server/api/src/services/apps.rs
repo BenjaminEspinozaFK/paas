@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use futures::StreamExt;
 use futures::stream::BoxStream;
 use kube::{Resource, ResourceExt};
-use paas_core::{App, AppSpec, EnvVar, Route};
+use paas_core::{App, AppSpec, EnvVar, GitSource, Route};
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::cluster;
@@ -84,7 +84,12 @@ pub async fn get(
 #[derive(Deserialize)]
 pub struct CreateApp {
     pub name: String,
+    /// Imagen fija. Vacía si la App se construye desde `source`.
+    #[serde(default)]
     pub image: String,
+    /// Repositorio Git desde el que construir (en vez de una imagen fija).
+    #[serde(default)]
+    pub source: Option<GitSource>,
     #[serde(default = "default_port")]
     pub port: i32,
     #[serde(default = "default_replicas")]
@@ -167,6 +172,26 @@ async fn check_links(
     Ok(())
 }
 
+/// El repo debe estar en un servidor Git permitido (ver `git_allowed_hosts`).
+fn check_git_host(state: &AppState, source: &GitSource) -> AppResult<()> {
+    let host = source
+        .repo
+        .strip_prefix("https://")
+        .and_then(|rest| rest.split('/').next())
+        .unwrap_or_default();
+    if state.config.git_allowed_hosts.iter().any(|h| h == host) {
+        Ok(())
+    } else {
+        Err(AppError::validation(
+            "repo",
+            format!(
+                "git host {host} is not allowed (allowed: {})",
+                state.config.git_allowed_hosts.join(", ")
+            ),
+        ))
+    }
+}
+
 /// Separa las variables secretas: en la App quedan sin valor y los valores van
 /// al Secret `<app>-env`. Un valor vacío u oculto (`••••`) significa "no cambiar".
 fn split_secrets(
@@ -213,7 +238,13 @@ pub async fn create(
 ) -> AppResult<AppView> {
     let t = target(state, user, org, project, Role::Developer).await?;
     validate::slug("name", &input.name, 40)?;
-    validate::app_spec(&input.image, input.port, input.replicas, &input.env)?;
+    let source = input.source.map(validate::git_source).transpose()?;
+    if let Some(source) = &source {
+        check_git_host(state, source)?;
+    }
+    // Con repositorio, la imagen la pone la plataforma tras el primer build.
+    let image = (source.is_none()).then_some(input.image.as_str());
+    validate::app_spec(image, input.port, input.replicas, &input.env)?;
     check_links(
         state,
         &t.namespace,
@@ -243,7 +274,12 @@ pub async fn create(
     let app = App::new(
         &input.name,
         AppSpec {
-            image: input.image.trim().to_string(),
+            image: if source.is_some() {
+                String::new()
+            } else {
+                input.image.trim().to_string()
+            },
+            source,
             port: input.port,
             replicas: input.replicas,
             env,
@@ -297,13 +333,24 @@ pub struct UpdateApp {
         skip_serializing_if = "Option::is_none"
     )]
     pub database: Option<Option<String>>,
+    /// Ausente: sin cambios. `null`: dejar de construir desde Git (usar `image`).
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub source: Option<Option<GitSource>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub routes: Option<Vec<Route>>,
 }
 
 /// Distingue un campo ausente (`None`) de uno enviado como `null` (`Some(None)`).
-fn present<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Option<String>>, D::Error> {
-    Option::<String>::deserialize(d).map(Some)
+fn present<'de, D, T>(d: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(d).map(Some)
 }
 
 pub async fn update(
@@ -319,9 +366,22 @@ pub async fn update(
     let current = cluster::apps::get(&state.kube, &t.namespace, name)
         .await
         .map_err(|e| AppError::from(e).not_found_as("app"))?;
+    let mut input = input;
+    if let Some(Some(source)) = input.source.take() {
+        let source = validate::git_source(source)?;
+        check_git_host(state, &source)?;
+        input.source = Some(Some(source));
+    } else if let Some(None) = input.source {
+        input.source = Some(None);
+    }
+    let has_source = match &input.source {
+        Some(choice) => choice.is_some(),
+        None => current.spec.source.is_some(),
+    };
     // Validamos el resultado final: lo enviado combinado con lo actual.
+    let image = input.image.as_deref().unwrap_or(&current.spec.image);
     validate::app_spec(
-        input.image.as_deref().unwrap_or(&current.spec.image),
+        (!has_source).then_some(image),
         input.port.unwrap_or(current.spec.port),
         input.replicas.unwrap_or(current.spec.replicas),
         input.env.as_deref().unwrap_or(&current.spec.env),
@@ -334,7 +394,6 @@ pub async fn update(
     let routes = input.routes.as_deref().unwrap_or(&current.spec.routes);
     check_links(state, &t.namespace, name, database, routes).await?;
 
-    let mut input = input;
     let mut secrets = None;
     if let Some(env) = input.env.take() {
         let existing = cluster::secrets::app_env(&state.kube, &t.namespace, name).await?;
@@ -466,6 +525,7 @@ mod tests {
             "api",
             AppSpec {
                 image: "x".into(),
+                source: None,
                 port: 80,
                 replicas: 1,
                 env: vec![EnvVar {

@@ -10,12 +10,12 @@ HELM    := helm --kubeconfig $(KUBECONFIG)
 MANIFEST := --manifest-path server/Cargo.toml
 
 .DEFAULT_GOAL := help
-.PHONY: help setup cluster cluster-delete ingress db db-stop crd install-crd operator api client client-dev demo demo-delete status test lint audit
+.PHONY: help setup cluster cluster-delete ingress db db-stop crd install-crd operator api client client-dev demo demo-delete status test lint audit registry dex api-oidc
 
 help: ## Muestra esta ayuda
 	@grep -hE '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*## "}{printf "  \033[36m%-15s\033[0m %s\n", $$1, $$2}'
 
-setup: cluster install-crd db client ## Todo desde cero: cluster, CRD, base de datos y UI
+setup: cluster install-crd registry db client ## Todo desde cero: cluster, CRDs, registry, base de datos y UI
 
 cluster: ## Crea el cluster kind local + Traefik
 	@mkdir -p $(dir $(KUBECONFIG))
@@ -30,8 +30,27 @@ ingress: ## Instala Traefik como controlador de Ingress
 		--namespace traefik --create-namespace \
 		-f deploy/kind/traefik-values.yaml --wait
 
+REGISTRY_HOST := registry.paas-system.svc.cluster.local:5000
+REGISTRY_IP   := 10.96.0.50
+
+registry: ## Registry interno + namespace de builds, y configura el nodo para descargar de él
+	$(KUBECTL) apply -f deploy/system/
+	$(KUBECTL) -n paas-system rollout status deploy/registry --timeout=120s
+	@# El containerd del nodo kind descarga del registry por HTTP usando su IP fija.
+	docker exec $(CLUSTER)-control-plane sh -c 'mkdir -p /etc/containerd/certs.d/$(REGISTRY_HOST) && \
+		printf "server = \"http://$(REGISTRY_IP):5000\"\n\n[host.\"http://$(REGISTRY_IP):5000\"]\n  capabilities = [\"pull\", \"resolve\"]\n" \
+		> /etc/containerd/certs.d/$(REGISTRY_HOST)/hosts.toml'
+
 db: ## Levanta Postgres de desarrollo (localhost:5433)
 	docker compose -p paas -f deploy/dev/compose.yaml up -d --wait
+
+dex: ## Proveedor OIDC de prueba (Dex) en http://127.0.0.1:5556/dex
+	docker compose -p paas -f deploy/dev/compose.yaml --profile oidc up -d dex
+
+api-oidc: ## API con login OIDC usando el Dex de prueba (`make dex`)
+	PAAS_OIDC_ISSUER=http://127.0.0.1:5556/dex PAAS_OIDC_CLIENT_ID=paas \
+	PAAS_OIDC_CLIENT_SECRET=paas-dev-secret PAAS_OIDC_NAME="SSO de prueba" \
+	PAAS_OIDC_ALLOWED_DOMAINS=uct.cl cargo run $(MANIFEST) -p paas-api
 
 db-stop: ## Detiene Postgres (los datos se conservan)
 	docker compose -p paas -f deploy/dev/compose.yaml stop

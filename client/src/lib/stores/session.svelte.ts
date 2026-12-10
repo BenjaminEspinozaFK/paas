@@ -7,12 +7,15 @@ import type { AuthStatus, User } from '../api/types.ts';
 class Session {
 	user = $state<User | null>(null);
 	needsSetup = $state(false);
+	/** Proveedor OIDC configurado (nombre para el botón), si hay. */
+	oidc = $state<string | null>(null);
 	loaded = $state(false);
 
 	async refresh() {
 		const status = await api.get<AuthStatus>('/auth/status');
 		this.user = status.user;
 		this.needsSetup = status.needsSetup;
+		this.oidc = status.oidc;
 		this.loaded = true;
 	}
 
@@ -28,5 +31,5 @@ export const session = new Session();
 // Cualquier 401 de la API manda al login.
 setUnauthorizedHandler(() => {
 	session.user = null;
-	if (location.pathname !== '/login') goto('/login');
+	if (location.pathname !== '/login' && !location.pathname.startsWith('/invite/')) goto('/login');
 });
