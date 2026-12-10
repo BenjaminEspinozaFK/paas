@@ -45,15 +45,21 @@ fn verify_password(password: &str, hash: &str) -> bool {
     })
 }
 
-fn hash_token(token: &str) -> Vec<u8> {
+/// SHA-256 de un token (en la base solo se guardan hashes de tokens).
+pub(crate) fn hash_token(token: &str) -> Vec<u8> {
     use sha2::{Digest, Sha256};
     Sha256::digest(token.as_bytes()).to_vec()
 }
 
-async fn start_session(state: &AppState, user: User) -> AppResult<Session> {
+/// Token aleatorio de 256 bits, apto para URLs.
+pub(crate) fn new_token() -> String {
     let mut bytes = [0u8; 32];
     OsRng.fill_bytes(&mut bytes);
-    let token = URL_SAFE_NO_PAD.encode(bytes);
+    URL_SAFE_NO_PAD.encode(bytes)
+}
+
+pub(crate) async fn start_session(state: &AppState, user: User) -> AppResult<Session> {
+    let token = new_token();
     let expires_at =
         time::OffsetDateTime::now_utc() + time::Duration::hours(state.config.session_hours);
     sessions::insert(&state.db, &hash_token(&token), user.id, expires_at).await?;
@@ -69,6 +75,7 @@ pub async fn status(state: &AppState, user: Option<User>) -> AppResult<AuthStatu
     Ok(AuthStatus {
         needs_setup: !users::any_exists(&state.db).await?,
         user,
+        oidc: state.oidc.as_ref().map(|o| o.config.name.clone()),
     })
 }
 

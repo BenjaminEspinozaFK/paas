@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
+	import { page } from '$app/state';
 	import { api } from '#lib/api/client.ts';
 	import Logo from '#lib/components/Logo.svelte';
 	import { i18n, t } from '#lib/i18n/index.svelte.ts';
@@ -9,7 +10,12 @@
 	let name = $state('');
 	let email = $state('');
 	let password = $state('');
-	let error = $state<string | null>(null);
+	// Errores que devuelve el login con OIDC (/login?error=…).
+	const oidcErrors = ['oidc', 'oidc_cancelled', 'oidc_no_account'] as const;
+	const fromUrl = page.url.searchParams.get('error');
+	let error = $state<string | null>(
+		oidcErrors.find((e) => e === fromUrl) ? t(`auth.error.${fromUrl as (typeof oidcErrors)[number]}` as const) : null
+	);
 	let busy = $state(false);
 
 	const setup = $derived(session.needsSetup);
@@ -99,6 +105,13 @@
 				<button class="btn-primary w-full py-2.5" disabled={busy}>
 					{setup ? t('auth.setup') : t('auth.login')}
 				</button>
+
+				{#if session.oidc && !setup}
+					<div class="flex items-center gap-3 text-xs text-zinc-400">
+						<span class="h-px flex-1 bg-zinc-200"></span>{t('auth.or')}<span class="h-px flex-1 bg-zinc-200"></span>
+					</div>
+					<a class="btn-secondary w-full py-2.5" href="/api/v1/auth/oidc/login">{t('auth.oidc', { name: session.oidc })}</a>
+				{/if}
 			</div>
 
 			<div class="mt-8 flex justify-center gap-3 text-xs text-zinc-400">

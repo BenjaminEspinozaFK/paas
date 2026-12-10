@@ -5,12 +5,13 @@
 	import DatabasesSection from '#lib/components/DatabasesSection.svelte';
 	import EmptyState from '#lib/components/EmptyState.svelte';
 	import EnvEditor from '#lib/components/EnvEditor.svelte';
+	import SourceFields from '#lib/components/SourceFields.svelte';
 	import Modal from '#lib/components/Modal.svelte';
 	import StatusBadge from '#lib/components/StatusBadge.svelte';
 	import { slugify } from '#lib/utils/format.ts';
 	import { i18n, t } from '#lib/i18n/index.svelte.ts';
 	import { ProjectLive } from '#lib/stores/live.svelte.ts';
-	import { can, type AppView, type EnvVar, type Org, type Project } from '#lib/api/types.ts';
+	import { can, type AppView, type EnvVar, type GitSource, type Org, type Project } from '#lib/api/types.ts';
 
 	const orgSlug = $derived(page.params.org as string);
 	const projectSlug = $derived(page.params.project as string);
@@ -47,14 +48,27 @@
 	let replicas = $state(1);
 	let env = $state<EnvVar[]>([]);
 	let database = $state('');
+	let origin = $state<'image' | 'git'>('image');
+	let source = $state<GitSource>(emptySource());
 	let formError = $state<string | null>(null);
 	let busy = $state(false);
 
-	// Sugerimos el nombre a partir de la imagen: "ghcr.io/acme/web-api:1.2" → "web-api".
+	function emptySource(): GitSource {
+		return { repo: '', branch: 'main', context: '.', dockerfile: 'Dockerfile', autoDeploy: true };
+	}
+
+	// Sugerimos el nombre a partir de la imagen ("ghcr.io/acme/web-api:1.2" → "web-api")
+	// o del repo/carpeta ("github.com/acme/shop" + "server" → "server").
 	$effect(() => {
 		if (nameEdited) return;
-		const last = image.split('/').pop() ?? '';
-		name = slugify(last.split(/[:@]/)[0], 40);
+		if (origin === 'image') {
+			const last = image.split('/').pop() ?? '';
+			name = slugify(last.split(/[:@]/)[0], 40);
+		} else {
+			const folder = source.context.replace(/^\.?\/?/, '').split('/').filter(Boolean).pop();
+			const repo = source.repo.replace(/\.git$/, '').split('/').filter(Boolean).pop();
+			name = slugify(folder || repo || '', 40);
+		}
 	});
 
 	function openCreate() {
@@ -65,6 +79,8 @@
 		replicas = 1;
 		env = [];
 		database = '';
+		origin = 'image';
+		source = emptySource();
 		formError = null;
 		creating = true;
 	}
@@ -76,7 +92,7 @@
 		try {
 			const app = await api.post<AppView>(`${base}/apps`, {
 				name,
-				image,
+				...(origin === 'git' ? { source } : { image }),
 				port,
 				replicas,
 				env: env.filter((v) => v.name.trim()),
@@ -167,6 +183,10 @@
 								<div class="truncate text-xs font-medium text-red-600">
 									{t(`issue.${app.issue}` as const, { port: app.port })}
 								</div>
+							{:else if app.source}
+								<div class="truncate font-mono text-xs text-zinc-500">
+									⎇ {app.source.repo.replace('https://', '')} · {app.source.branch}
+								</div>
 							{:else}
 								<div class="truncate font-mono text-xs text-zinc-500">{app.image}</div>
 							{/if}
@@ -195,12 +215,30 @@
 
 <Modal bind:open={creating} title={t('project.newApp')} description={t('project.noAppsHint')}>
 	<form class="space-y-4" onsubmit={createApp}>
-		<div>
-			<label class="label" for="a-image">{t('app.image')}</label>
-			<!-- svelte-ignore a11y_autofocus -->
-			<input id="a-image" class="input font-mono" bind:value={image} placeholder="nginx:1.27" required autofocus spellcheck="false" />
-			<p class="hint">{t('app.imageHint')}</p>
+		<div class="flex rounded-lg border border-zinc-200 p-1 text-sm" role="tablist" aria-label={t('src.title')}>
+			{#each [['image', t('src.image')], ['git', t('src.git')]] as const as [key, label] (key)}
+				<button
+					type="button"
+					role="tab"
+					aria-selected={origin === key}
+					class="flex-1 rounded-md px-3 py-1.5 font-medium transition {origin === key ? 'bg-zinc-900 text-white' : 'text-zinc-600 hover:text-zinc-900'}"
+					onclick={() => (origin = key)}
+				>
+					{label}
+				</button>
+			{/each}
 		</div>
+		{#if origin === 'image'}
+			<div>
+				<label class="label" for="a-image">{t('app.image')}</label>
+				<!-- svelte-ignore a11y_autofocus -->
+				<input id="a-image" class="input font-mono" bind:value={image} placeholder="nginx:1.27" required autofocus spellcheck="false" />
+				<p class="hint">{t('app.imageHint')}</p>
+			</div>
+		{:else}
+			<SourceFields bind:source idPrefix="a-src" />
+			<p class="hint -mt-1">{t('src.firstBuild')}</p>
+		{/if}
 		<div class="grid grid-cols-[1fr_100px_100px] gap-3">
 			<div>
 				<label class="label" for="a-name">{t('common.name')}</label>

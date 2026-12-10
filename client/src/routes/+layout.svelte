@@ -19,10 +19,12 @@
 	});
 
 	// Protección de rutas: sin sesión → /login; con sesión, /login → inicio.
+	// Las invitaciones (/invite/…) son públicas: se abren con o sin sesión.
 	const onLogin = $derived(page.url.pathname === '/login');
+	const standalone = $derived(onLogin || page.url.pathname.startsWith('/invite/'));
 	$effect(() => {
 		if (!session.loaded) return;
-		if (!session.user && !onLogin) goto('/login');
+		if (!session.user && !standalone) goto('/login');
 		else if (session.user && onLogin) goto('/');
 	});
 
@@ -55,9 +57,9 @@
 
 {#if error}
 	<div class="mx-auto mt-20 max-w-md alert-error">{error}</div>
-{:else if !session.loaded || (!session.user && !onLogin)}
+{:else if !session.loaded || (!session.user && !standalone)}
 	<div class="flex min-h-screen items-center justify-center text-sm text-zinc-500">{t('common.loading')}</div>
-{:else if onLogin}
+{:else if standalone}
 	{@render children()}
 {:else}
 	<header class="sticky top-0 z-20 border-b border-zinc-200 bg-white/85 backdrop-blur">

@@ -3,9 +3,11 @@
 
 [advisories]
 ignore = [
-    # rsa (Marvin Attack). Lo trae el driver MySQL de sqlx, que paas NO compila:
-    # sqlx 0.8 lista todos sus drivers en Cargo.lock aunque no se usen.
-    # Comprobar con: cargo tree -i rsa  →  "nothing to print"
+    # rsa (Marvin Attack: tiempos al DESCIFRAR con la clave privada). Solo se usa
+    # como dependencia de desarrollo, para generar claves de prueba en los tests
+    # (no hay descifrado ni nada expuesto a un atacante). No está en los binarios:
+    # Comprobar con: cargo tree -i rsa -e normal  →  "nothing to print"
+    # (También aparece por el driver MySQL de sqlx, que paas no compila.)
     "RUSTSEC-2023-0071",
     # libsqlite3-sys (CVE de SQLite). Mismo caso: driver SQLite de sqlx, no compilado.
     # Comprobar con: cargo tree -i libsqlite3-sys  →  "nothing to print"

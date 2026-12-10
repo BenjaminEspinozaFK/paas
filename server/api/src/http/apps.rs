@@ -11,10 +11,12 @@ use axum::response::{IntoResponse, Response};
 use futures::{Stream, StreamExt, stream};
 use serde::Serialize;
 
-use crate::domain::{AppEvent, AppView, DatabaseEvent, DatabaseView, LogEvent, User};
+use crate::domain::{
+    AppEvent, AppView, BuildEvent, BuildView, DatabaseEvent, DatabaseView, LogEvent, User,
+};
 use crate::error::AppResult;
 use crate::services::apps::{self, CreateApp, UpdateApp};
-use crate::services::databases;
+use crate::services::{builds, databases};
 use crate::state::AppState;
 
 type ProjectPath = Path<(String, String)>;
@@ -69,7 +71,7 @@ pub async fn delete(
 // ---------- Server-Sent Events ----------
 
 /// Respuesta SSE con keep-alive (evita que proxies corten la conexión inactiva).
-fn sse(events: impl Stream<Item = Event> + Send + 'static) -> Response {
+pub fn sse(events: impl Stream<Item = Event> + Send + 'static) -> Response {
     Sse::new(events.map(Ok::<_, Infallible>))
         .keep_alive(KeepAlive::default())
         .into_response()
@@ -77,7 +79,7 @@ fn sse(events: impl Stream<Item = Event> + Send + 'static) -> Response {
 
 /// Evento sin contenido. Lleva `data` igual, porque el navegador descarta
 /// los eventos SSE con datos vacíos.
-fn signal(name: &str) -> Event {
+pub fn signal(name: &str) -> Event {
     Event::default().event(name).data("{}")
 }
 
@@ -90,6 +92,7 @@ fn json_event(name: &str, data: &impl Serialize) -> Option<Event> {
 /// Apps: `reset` (empieza la lista), `app` (alta o cambio), `deleted` (baja),
 /// `ready` (terminó la carga inicial).
 /// Bases: `databases-reset`, `database`, `database-deleted`, `databases-ready`.
+/// Builds: `build` (alta o cambio) y `build-deleted`.
 pub async fn events(
     State(state): State<AppState>,
     user: User,
@@ -117,7 +120,20 @@ pub async fn events(
                 DatabaseEvent::Ready => Some(signal("databases-ready")),
             }
         });
-    Ok(sse(stream::select(app_events, database_events)))
+    let build_events = builds::watch(&state, &user, &org, &project)
+        .await?
+        .filter_map(|event| async move {
+            match event {
+                BuildEvent::Upsert(build) => json_event("build", &BuildView::from(&*build)),
+                BuildEvent::Deleted(name) => {
+                    Some(Event::default().event("build-deleted").data(name))
+                }
+            }
+        });
+    Ok(sse(stream::select(
+        stream::select(app_events, database_events),
+        build_events,
+    )))
 }
 
 /// Logs en vivo de todas las réplicas de una App.

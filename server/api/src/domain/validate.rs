@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use paas_core::{EnvVar, POSTGRES_VERSIONS, Route};
+use paas_core::{EnvVar, GitSource, POSTGRES_VERSIONS, Route};
 
 use crate::error::{AppError, AppResult};
 
@@ -78,9 +78,12 @@ pub fn env_name(value: &str) -> AppResult<()> {
     }
 }
 
-/// Valida la parte configurable de una App.
-pub fn app_spec(image: &str, port: i32, replicas: i32, env: &[EnvVar]) -> AppResult<()> {
-    if image.trim().is_empty() || image.contains(char::is_whitespace) {
+/// Valida la parte configurable de una App. `image` es `None` cuando la App se
+/// construye desde Git (la imagen la pone la plataforma).
+pub fn app_spec(image: Option<&str>, port: i32, replicas: i32, env: &[EnvVar]) -> AppResult<()> {
+    if let Some(image) = image
+        && (image.trim().is_empty() || image.contains(char::is_whitespace))
+    {
         return Err(AppError::validation("image", "invalid image reference"));
     }
     if !(1..=65535).contains(&port) {
@@ -126,6 +129,53 @@ pub fn storage(value: &str) -> AppResult<()> {
             "must be between 1Gi and 20Gi",
         ))
     }
+}
+
+/// Ruta relativa dentro de un repo (carpeta o Dockerfile): sin `..` ni rutas absolutas.
+fn repo_path(field: &'static str, value: &str) -> AppResult<()> {
+    let valid = !value.is_empty()
+        && value.len() <= 200
+        && !value.starts_with('/')
+        && value.split('/').all(|seg| seg != "..")
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"/-_.".contains(&b));
+    if valid {
+        Ok(())
+    } else {
+        Err(AppError::validation(
+            field,
+            format!("invalid path {value:?}"),
+        ))
+    }
+}
+
+/// Valida y normaliza el repositorio Git de una App.
+pub fn git_source(source: GitSource) -> AppResult<GitSource> {
+    let repo = paas_core::git::normalize_repo_url(&source.repo).map_err(|_| {
+        AppError::validation(
+            "repo",
+            "use an HTTPS URL like https://github.com/user/repo (no credentials)",
+        )
+    })?;
+    let branch = source.branch.trim();
+    let valid_branch = !branch.is_empty()
+        && branch.len() <= 100
+        && !branch.starts_with(['-', '/'])
+        && !branch.contains("..")
+        && branch
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"/-_.".contains(&b));
+    if !valid_branch {
+        return Err(AppError::validation("branch", "invalid branch name"));
+    }
+    repo_path("context", &source.context)?;
+    repo_path("dockerfile", &source.dockerfile)?;
+    Ok(GitSource {
+        repo,
+        branch: branch.to_string(),
+        ..source
+    })
 }
 
 /// Máximo de rutas por App.
@@ -203,17 +253,17 @@ mod tests {
 
     #[test]
     fn app_specs() {
-        assert!(app_spec("nginx:1.27", 80, 1, &[]).is_ok());
-        assert!(app_spec("", 80, 1, &[]).is_err());
-        assert!(app_spec("bad image", 80, 1, &[]).is_err());
-        assert!(app_spec("nginx", 0, 1, &[]).is_err());
-        assert!(app_spec("nginx", 80, 21, &[]).is_err());
+        assert!(app_spec(Some("nginx:1.27"), 80, 1, &[]).is_ok());
+        assert!(app_spec(Some(""), 80, 1, &[]).is_err());
+        assert!(app_spec(Some("bad image"), 80, 1, &[]).is_err());
+        assert!(app_spec(Some("nginx"), 0, 1, &[]).is_err());
+        assert!(app_spec(Some("nginx"), 80, 21, &[]).is_err());
         let bad_env = [EnvVar {
             name: "1BAD".into(),
             value: String::new(),
             secret: false,
         }];
-        assert!(app_spec("nginx", 80, 1, &bad_env).is_err());
+        assert!(app_spec(Some("nginx"), 80, 1, &bad_env).is_err());
     }
 
     fn route(path: &str, app: &str) -> Route {
@@ -267,7 +317,61 @@ mod tests {
             value: String::new(),
             secret: false,
         };
-        assert!(app_spec("nginx", 80, 1, &[var("A"), var("B")]).is_ok());
-        assert!(app_spec("nginx", 80, 1, &[var("A"), var("A")]).is_err());
+        assert!(app_spec(Some("nginx"), 80, 1, &[var("A"), var("B")]).is_ok());
+        assert!(app_spec(Some("nginx"), 80, 1, &[var("A"), var("A")]).is_err());
+    }
+
+    fn src(repo: &str, branch: &str, context: &str, dockerfile: &str) -> GitSource {
+        GitSource {
+            repo: repo.into(),
+            branch: branch.into(),
+            context: context.into(),
+            dockerfile: dockerfile.into(),
+            auto_deploy: true,
+        }
+    }
+
+    #[test]
+    fn git_source_is_normalized() {
+        let s = git_source(src(
+            "https://github.com/Acme/Shop.git",
+            "main",
+            "server",
+            "Dockerfile",
+        ))
+        .unwrap();
+        // Host en minúsculas y sin ".git"; el resto del path se conserva.
+        assert_eq!(s.repo, "https://github.com/Acme/Shop");
+        assert!(
+            git_source(src(
+                "https://github.com/a/b",
+                "feature/x-1",
+                ".",
+                "docker/Dockerfile.prod"
+            ))
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn git_source_rejects_unsafe_values() {
+        assert!(git_source(src("http://github.com/a/b", "main", ".", "Dockerfile")).is_err());
+        assert!(git_source(src("https://u:t@github.com/a/b", "main", ".", "Dockerfile")).is_err());
+        for branch in ["", "-x", "a..b", "a b", "/main"] {
+            assert!(
+                git_source(src("https://github.com/a/b", branch, ".", "Dockerfile")).is_err(),
+                "{branch}"
+            );
+        }
+        for path in ["../etc", "/abs", "a/../../b", "a b"] {
+            assert!(
+                git_source(src("https://github.com/a/b", "main", path, "Dockerfile")).is_err(),
+                "{path}"
+            );
+            assert!(
+                git_source(src("https://github.com/a/b", "main", ".", path)).is_err(),
+                "{path}"
+            );
+        }
     }
 }

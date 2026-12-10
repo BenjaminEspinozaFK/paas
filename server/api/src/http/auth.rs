@@ -13,7 +13,7 @@ use crate::error::AppResult;
 use crate::services::auth::{self, LoginInput, Session, SetupInput};
 use crate::state::AppState;
 
-fn session_cookie(state: &AppState, token: String) -> Cookie<'static> {
+pub(crate) fn session_cookie(state: &AppState, token: String) -> Cookie<'static> {
     Cookie::build((SESSION_COOKIE, token))
         .path("/")
         .http_only(true)
@@ -23,7 +23,11 @@ fn session_cookie(state: &AppState, token: String) -> Cookie<'static> {
         .build()
 }
 
-fn with_cookie(state: &AppState, jar: CookieJar, session: Session) -> (CookieJar, Json<User>) {
+pub(crate) fn with_cookie(
+    state: &AppState,
+    jar: CookieJar,
+    session: Session,
+) -> (CookieJar, Json<User>) {
     (
         jar.add(session_cookie(state, session.token)),
         Json(session.user),

@@ -11,7 +11,7 @@ use tower_http::trace::TraceLayer;
 use tracing::{info, warn};
 
 use crate::error::AppError;
-use crate::http::{apps, auth, databases, orgs, projects, users};
+use crate::http::{apps, auth, builds, databases, invites, oidc, orgs, projects, users};
 use crate::state::AppState;
 
 const PROJECT: &str = "/orgs/{org}/projects/{project}";
@@ -23,6 +23,8 @@ fn api() -> Router<AppState> {
         .route("/auth/setup", post(auth::setup))
         .route("/auth/login", post(auth::login))
         .route("/auth/logout", post(auth::logout))
+        .route("/auth/oidc/login", get(oidc::login))
+        .route("/auth/oidc/callback", get(oidc::callback))
         // Usuarios (admin de plataforma)
         .route("/users", get(users::list).post(users::create))
         // Organizaciones y miembros
@@ -33,6 +35,15 @@ fn api() -> Router<AppState> {
             get(orgs::members).put(orgs::set_member),
         )
         .route("/orgs/{org}/members/{user_id}", delete(orgs::remove_member))
+        // Invitaciones por link
+        .route(
+            "/orgs/{org}/invites",
+            get(invites::list).post(invites::create),
+        )
+        .route("/orgs/{org}/invites/{id}", delete(invites::revoke))
+        .route("/invites/{token}", get(invites::preview))
+        .route("/invites/{token}/accept", post(invites::accept))
+        .route("/invites/{token}/register", post(invites::register))
         // Proyectos
         .route(
             "/orgs/{org}/projects",
@@ -48,6 +59,18 @@ fn api() -> Router<AppState> {
             &format!("{PROJECT}/apps/{{app}}"),
             get(apps::get).patch(apps::update).delete(apps::delete),
         )
+        // Builds desde Git
+        .route(&format!("{PROJECT}/apps/{{app}}/builds"), get(builds::list))
+        .route(
+            &format!("{PROJECT}/apps/{{app}}/deploy"),
+            post(builds::deploy),
+        )
+        .route(
+            &format!("{PROJECT}/apps/{{app}}/builds/{{build}}/logs"),
+            get(builds::logs),
+        )
+        // Webhook de GitHub (autenticado por firma HMAC, no por sesión)
+        .route("/webhooks/github", post(builds::github_webhook))
         // Bases de datos
         .route(
             &format!("{PROJECT}/databases"),

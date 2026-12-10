@@ -116,3 +116,25 @@ pub async fn delete_member(db: &PgPool, org_id: Uuid, user_id: Uuid) -> sqlx::Re
         .await
         .map(|_| ())
 }
+
+/// Agrega la membresía; si ya era miembro, se queda con el rol más alto.
+pub async fn add_member_keep_highest(
+    db: impl PgExecutor<'_>,
+    org_id: Uuid,
+    user_id: Uuid,
+    role: Role,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "INSERT INTO memberships (org_id, user_id, role) VALUES ($1, $2, $3)
+         ON CONFLICT (org_id, user_id) DO UPDATE SET role =
+           CASE WHEN array_position(ARRAY['viewer','developer','admin','owner'], EXCLUDED.role)
+                   > array_position(ARRAY['viewer','developer','admin','owner'], memberships.role)
+                THEN EXCLUDED.role ELSE memberships.role END",
+    )
+    .bind(org_id)
+    .bind(user_id)
+    .bind(role.as_str())
+    .execute(db)
+    .await
+    .map(|_| ())
+}

@@ -1,7 +1,7 @@
 // Tipos de la API (espejo de server/api/src/domain/models.rs).
 
 export type Role = 'viewer' | 'developer' | 'admin' | 'owner';
-export type Phase = 'Pending' | 'Deploying' | 'Running' | 'Stopped' | 'Failed';
+export type Phase = 'Pending' | 'Deploying' | 'Running' | 'Stopped' | 'Failed' | 'Building';
 
 /** Problemas que el operator reconoce (ver server/operator/src/diagnose.rs). */
 export type AppIssue =
@@ -11,7 +11,44 @@ export type AppIssue =
 	| 'PortNotListening'
 	| 'ConfigError'
 	| 'Unschedulable'
-	| 'DeployTimeout';
+	| 'DeployTimeout'
+	| 'BuildFailed';
+
+/** Repositorio Git desde el que la plataforma construye la app. */
+export interface GitSource {
+	repo: string;
+	branch: string;
+	/** Carpeta del repo usada como contexto (`.` = raíz). */
+	context: string;
+	/** Ruta del Dockerfile, relativa a `context`. */
+	dockerfile: string;
+	autoDeploy: boolean;
+}
+
+export type BuildPhase = 'Pending' | 'Running' | 'Succeeded' | 'Failed';
+export type BuildTrigger = 'Manual' | 'Push' | 'Poll';
+
+export interface BuildSummary {
+	name: string;
+	commit: string;
+	phase: BuildPhase;
+}
+
+export interface BuildView {
+	name: string;
+	app: string;
+	repo: string;
+	branch: string;
+	commit: string;
+	trigger: BuildTrigger;
+	phase: BuildPhase;
+	message: string | null;
+	author: string | null;
+	error: string | null;
+	createdAt: string | null;
+	startedAt: string | null;
+	finishedAt: string | null;
+}
 
 export interface User {
 	id: string;
@@ -23,6 +60,29 @@ export interface User {
 export interface AuthStatus {
 	needsSetup: boolean;
 	user: User | null;
+	/** Nombre del proveedor OIDC, si está configurado. */
+	oidc: string | null;
+}
+
+export interface Invite {
+	id: string;
+	role: Role;
+	maxUses: number | null;
+	uses: number;
+	expiresAt: string;
+	createdAt: string;
+}
+
+/** Invitación recién creada: única vez que se ve el token. */
+export interface CreatedInvite extends Invite {
+	token: string;
+}
+
+export interface InvitePreview {
+	orgSlug: string;
+	orgName: string;
+	role: Role;
+	expiresAt: string;
 }
 
 export interface OrgSummary {
@@ -104,6 +164,8 @@ export interface AppView {
 	env: EnvVar[];
 	host: string | null;
 	database: string | null;
+	source: GitSource | null;
+	latestBuild: BuildSummary | null;
 	routes: Route[];
 	phase: Phase;
 	url: string | null;

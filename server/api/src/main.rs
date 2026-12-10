@@ -33,6 +33,8 @@ use crate::state::AppState;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    install_tls_provider();
+
     tracing_subscriber::fmt()
         .with_env_filter(
             EnvFilter::try_from_default_env()
@@ -70,10 +72,23 @@ async fn main() -> anyhow::Result<()> {
     });
 
     let addr = config.addr;
+    let github = paas_core::github::from_env()
+        .map_err(|e| anyhow::anyhow!("GitHub App: {e}"))?
+        .map(Arc::new);
+    if github.is_some() {
+        info!("GitHub App configurada: se pueden usar repos privados");
+    }
+    let oidc = config.oidc.clone().map(|c| {
+        info!(issuer = %c.issuer, "login OIDC configurado");
+        Arc::new(services::oidc::OidcClient::new(c))
+    });
     let state = AppState {
         db,
         kube,
         config: Arc::new(config),
+        http: paas_core::git::http_client(),
+        github,
+        oidc,
     };
     let listener = tokio::net::TcpListener::bind(addr).await?;
     info!("API escuchando en http://{addr}");
@@ -83,4 +98,13 @@ async fn main() -> anyhow::Result<()> {
         })
         .await?;
     Ok(())
+}
+
+/// TLS de las conexiones salientes (GitHub, repos git) con `ring`, el mismo
+/// backend que usa el cliente de Kubernetes. rustls lo marca como obsoleto
+/// porque `ring` no tiene intercambio de claves post-cuántico; migrar a
+/// `aws-lc-rs` queda pendiente para hacerlo en todo el proyecto a la vez.
+#[allow(deprecated)]
+fn install_tls_provider() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
 }
