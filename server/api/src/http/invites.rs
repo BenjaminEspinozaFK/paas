@@ -6,8 +6,9 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use super::auth::with_cookie;
+use super::extract::ClientIp;
 use crate::domain::{CreatedInvite, Invite, InvitePreview, User};
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
 use crate::services::invites::{self, CreateInvite, Register};
 use crate::state::AppState;
 
@@ -64,10 +65,16 @@ pub async fn accept(
 /// Crear cuenta con la invitación (y quedar con la sesión iniciada).
 pub async fn register(
     State(state): State<AppState>,
+    ClientIp(ip): ClientIp,
     jar: CookieJar,
     Path(token): Path<String>,
     Json(input): Json<Register>,
 ) -> AppResult<(CookieJar, Json<Joined>)> {
+    state
+        .limits
+        .signup_ip
+        .hit(&ip)
+        .map_err(AppError::TooManyRequests)?;
     let (session, org) = invites::register(&state, &token, input).await?;
     let (jar, _) = with_cookie(&state, jar, session);
     Ok((jar, Json(Joined { org })))

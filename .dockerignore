@@ -1,0 +1,11 @@
+# Solo entra al build lo necesario para compilar.
+*
+!server/Cargo.toml
+!server/Cargo.lock
+!server/api
+!server/core
+!server/operator
+!client
+client/node_modules
+client/build
+client/.svelte-kit

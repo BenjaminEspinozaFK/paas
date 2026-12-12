@@ -10,7 +10,9 @@
 		Pending: { badge: 'bg-sky-50 text-sky-700 ring-sky-600/20', dot: 'bg-sky-500', pulse: true },
 		Building: { badge: 'bg-violet-50 text-violet-700 ring-violet-600/20', dot: 'bg-violet-500', pulse: true },
 		Stopped: { badge: 'bg-zinc-100 text-zinc-600 ring-zinc-500/20', dot: 'bg-zinc-400', pulse: false },
-		Failed: { badge: 'bg-red-50 text-red-700 ring-red-600/20', dot: 'bg-red-500', pulse: false }
+		Failed: { badge: 'bg-red-50 text-red-700 ring-red-600/20', dot: 'bg-red-500', pulse: false },
+		Suspended: { badge: 'bg-orange-50 text-orange-700 ring-orange-600/20', dot: 'bg-orange-500', pulse: false },
+		Sleeping: { badge: 'bg-indigo-50 text-indigo-700 ring-indigo-600/20', dot: 'bg-indigo-400', pulse: false }
 	};
 	const s = $derived(styles[phase]);
 </script>

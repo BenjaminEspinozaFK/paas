@@ -5,7 +5,7 @@
 //! - todo lo demás  el frontend compilado (`client/build`), si existe
 
 use axum::Router;
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, post, put};
 use tower_http::services::{ServeDir, ServeFile};
 use tower_http::trace::TraceLayer;
 use tracing::{info, warn};
@@ -30,6 +30,7 @@ fn api() -> Router<AppState> {
         // Organizaciones y miembros
         .route("/orgs", get(orgs::list).post(orgs::create))
         .route("/orgs/{org}", get(orgs::get))
+        .route("/orgs/{org}/expiration", put(orgs::set_expiration))
         .route(
             "/orgs/{org}/members",
             get(orgs::members).put(orgs::set_member),
@@ -50,6 +51,12 @@ fn api() -> Router<AppState> {
             get(projects::list).post(projects::create),
         )
         .route(PROJECT, get(projects::get).delete(projects::delete))
+        .route(&format!("{PROJECT}/usage"), get(projects::usage))
+        .route(&format!("{PROJECT}/quota"), put(projects::set_quota))
+        .route(
+            &format!("{PROJECT}/expiration"),
+            put(projects::set_expiration),
+        )
         // Apps
         .route(
             &format!("{PROJECT}/apps"),
@@ -91,8 +98,16 @@ fn api() -> Router<AppState> {
             &format!("{PROJECT}/apps/{{app}}/restart"),
             post(apps::restart),
         )
+        .route(&format!("{PROJECT}/apps/{{app}}/wake"), post(apps::wake))
         // Rutas /api desconocidas responden 404 en JSON, no el index.html del frontend.
         .fallback(|| async { AppError::NotFound("route") })
+}
+
+/// Despertador de las apps dormidas: cualquier ruta, en su propio puerto.
+pub fn waker(state: AppState) -> Router {
+    Router::new()
+        .fallback(crate::http::waker::visit)
+        .with_state(state)
 }
 
 pub fn router(state: AppState) -> Router {

@@ -5,19 +5,32 @@ use std::collections::BTreeMap;
 use futures::StreamExt;
 use futures::stream::BoxStream;
 use kube::{Resource, ResourceExt};
-use paas_core::{App, AppSpec, EnvVar, GitSource, Route};
+use paas_core::{App, AppSpec, EnvVar, GitSource, Route, SLEEPING_ANNOTATION};
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::cluster;
 use crate::domain::{AppEvent, AppView, LogEvent, MASKED_VALUE, Role, User, validate};
 use crate::error::{AppError, AppResult};
-use crate::services::projects;
+use crate::services::{expiration, projects};
 use crate::state::AppState;
 
 /// Proyecto al que apunta la ruta, con el permiso mínimo ya verificado.
 pub struct Target {
     pub namespace: String,
     pub role: Role,
+    /// El proyecto o su organización ya vencieron.
+    pub expired: bool,
+}
+
+impl Target {
+    /// Error si el proyecto venció: se puede ver y borrar, pero no cambiar.
+    pub fn ensure_active(&self) -> AppResult<()> {
+        if self.expired {
+            Err(AppError::Expired)
+        } else {
+            Ok(())
+        }
+    }
 }
 
 pub async fn target(
@@ -29,6 +42,7 @@ pub async fn target(
 ) -> AppResult<Target> {
     let (org, project) = projects::access(state, user, org, project, min).await?;
     Ok(Target {
+        expired: expiration::is_past(project.expires_at, org.expires_at),
         namespace: project.namespace,
         role: org.role,
     })
@@ -100,6 +114,9 @@ pub struct CreateApp {
     pub database: Option<String>,
     #[serde(default)]
     pub routes: Vec<Route>,
+    /// Dormir sin visitas y despertar con la primera.
+    #[serde(default, rename = "autoSleep")]
+    pub auto_sleep: bool,
 }
 
 fn default_port() -> i32 {
@@ -237,6 +254,7 @@ pub async fn create(
     input: CreateApp,
 ) -> AppResult<AppView> {
     let t = target(state, user, org, project, Role::Developer).await?;
+    t.ensure_active()?;
     validate::slug("name", &input.name, 40)?;
     let source = input.source.map(validate::git_source).transpose()?;
     if let Some(source) = &source {
@@ -285,6 +303,7 @@ pub async fn create(
             env,
             database: input.database,
             routes: input.routes,
+            auto_sleep: input.auto_sleep,
             // El dominio lo genera siempre el operator: un usuario no puede
             // elegir uno arbitrario (por ejemplo, el de otra organización).
             host: None,
@@ -342,6 +361,8 @@ pub struct UpdateApp {
     pub source: Option<Option<GitSource>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub routes: Option<Vec<Route>>,
+    #[serde(rename = "autoSleep", skip_serializing_if = "Option::is_none")]
+    pub auto_sleep: Option<bool>,
 }
 
 /// Distingue un campo ausente (`None`) de uno enviado como `null` (`Some(None)`).
@@ -363,6 +384,7 @@ pub async fn update(
 ) -> AppResult<AppView> {
     app_name(name)?;
     let t = target(state, user, org, project, Role::Developer).await?;
+    t.ensure_active()?;
     let current = cluster::apps::get(&state.kube, &t.namespace, name)
         .await
         .map_err(|e| AppError::from(e).not_found_as("app"))?;
@@ -418,8 +440,32 @@ pub async fn update(
     }
 
     let patch = serde_json::to_value(&input).map_err(anyhow::Error::from)?;
-    let patched = cluster::apps::patch_spec(&state.kube, &t.namespace, name, patch).await?;
+    let mut patched = cluster::apps::patch_spec(&state.kube, &t.namespace, name, patch).await?;
+    // Sin autoSleep, una app dormida se despierta enseguida.
+    if input.auto_sleep == Some(false) && patched.annotations().contains_key(SLEEPING_ANNOTATION) {
+        patched =
+            cluster::apps::annotate(&state.kube, &t.namespace, name, SLEEPING_ANNOTATION, None)
+                .await?;
+    }
     Ok(view(&patched, t.role))
+}
+
+/// Despierta una App dormida. Cualquiera que pueda verla puede hacerlo (visitar
+/// su URL hace lo mismo).
+pub async fn wake(
+    state: &AppState,
+    user: &User,
+    org: &str,
+    project: &str,
+    name: &str,
+) -> AppResult<AppView> {
+    app_name(name)?;
+    let t = target(state, user, org, project, Role::Viewer).await?;
+    t.ensure_active()?;
+    let app = cluster::apps::annotate(&state.kube, &t.namespace, name, SLEEPING_ANNOTATION, None)
+        .await
+        .map_err(|e| AppError::from(e).not_found_as("app"))?;
+    Ok(view(&app, t.role))
 }
 
 pub async fn delete(
@@ -484,6 +530,7 @@ pub async fn restart(
 ) -> AppResult<AppView> {
     app_name(name)?;
     let t = target(state, user, org, project, Role::Developer).await?;
+    t.ensure_active()?;
     let now = time::OffsetDateTime::now_utc()
         .format(&time::format_description::well_known::Rfc3339)
         .map_err(anyhow::Error::from)?;
@@ -537,6 +584,7 @@ mod tests {
                 restarted_at: None,
                 database: None,
                 routes: vec![],
+                auto_sleep: false,
             },
         )
     }

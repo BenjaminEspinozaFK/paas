@@ -1,0 +1,76 @@
+{{- if .Values.registry.enabled }}
+{{- $name := printf "%s-registry" (include "paas.fullname" .) }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $name }}
+  labels: {{- include "paas.labels" (dict "root" . "component" "registry") | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep   # las imágenes de las apps viven aquí
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: {{ .Values.registry.storage }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels: {{- include "paas.labels" (dict "root" . "component" "registry") | nindent 4 }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate   # el volumen es ReadWriteOnce
+  selector:
+    matchLabels: {{- include "paas.selectorLabels" (dict "root" . "component" "registry") | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "paas.selectorLabels" (dict "root" . "component" "registry") | nindent 8 }}
+    spec:
+      securityContext:
+        {{- include "paas.podSecurity" . | nindent 8 }}
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+      containers:
+        - name: registry
+          image: registry:3.0.0
+          ports:
+            - name: registry
+              containerPort: 5000
+          env:
+            # Permite borrar imágenes viejas (garbage collection).
+            - name: REGISTRY_STORAGE_DELETE_ENABLED
+              value: "true"
+          readinessProbe:
+            httpGet:
+              path: /v2/
+              port: registry
+          resources:
+            requests: { cpu: 25m, memory: 64Mi }
+            limits: { memory: 512Mi }
+          securityContext: {{- include "paas.containerSecurity" . | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/registry
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ $name }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels: {{- include "paas.labels" (dict "root" . "component" "registry") | nindent 4 }}
+spec:
+  {{- with .Values.registry.clusterIP }}
+  clusterIP: {{ . }}
+  {{- end }}
+  selector: {{- include "paas.selectorLabels" (dict "root" . "component" "registry") | nindent 4 }}
+  ports:
+    - name: registry
+      port: 5000
+      targetPort: registry
+{{- end }}

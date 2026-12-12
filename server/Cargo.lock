@@ -1741,6 +1741,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "futures",
+ "http",
  "k8s-openapi",
  "kube",
  "paas-core",

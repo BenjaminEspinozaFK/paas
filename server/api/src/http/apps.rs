@@ -182,3 +182,11 @@ pub async fn restart(
         apps::restart(&state, &user, &org, &project, &app).await?,
     ))
 }
+
+pub async fn wake(
+    State(state): State<AppState>,
+    user: User,
+    Path((org, project, app)): AppPath,
+) -> AppResult<Json<AppView>> {
+    Ok(Json(apps::wake(&state, &user, &org, &project, &app).await?))
+}

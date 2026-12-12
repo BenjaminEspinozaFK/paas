@@ -61,6 +61,23 @@ pub async fn patch_spec(
         .await
 }
 
+/// Pone (`Some`) o quita (`None`) una anotación de la App.
+pub async fn annotate(
+    client: &Client,
+    namespace: &str,
+    name: &str,
+    key: &str,
+    value: Option<&str>,
+) -> kube::Result<App> {
+    api(client, namespace)
+        .patch(
+            name,
+            &PatchParams::default(),
+            &Patch::Merge(serde_json::json!({ "metadata": { "annotations": { key: value } } })),
+        )
+        .await
+}
+
 pub async fn delete(client: &Client, namespace: &str, name: &str) -> kube::Result<()> {
     api(client, namespace)
         .delete(name, &DeleteParams::default())

@@ -10,7 +10,7 @@ HELM    := helm --kubeconfig $(KUBECONFIG)
 MANIFEST := --manifest-path server/Cargo.toml
 
 .DEFAULT_GOAL := help
-.PHONY: help setup cluster cluster-delete ingress db db-stop crd install-crd operator api client client-dev demo demo-delete status test lint audit registry dex api-oidc
+.PHONY: help setup cluster cluster-delete ingress db db-stop crd install-crd operator api client client-dev demo demo-delete status test lint audit registry node-registry deploy dex api-oidc
 
 help: ## Muestra esta ayuda
 	@grep -hE '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*## "}{printf "  \033[36m%-15s\033[0m %s\n", $$1, $$2}'
@@ -30,16 +30,30 @@ ingress: ## Instala Traefik como controlador de Ingress
 		--namespace traefik --create-namespace \
 		-f deploy/kind/traefik-values.yaml --wait
 
-REGISTRY_HOST := registry.paas-system.svc.cluster.local:5000
+REGISTRY_HOST := paas-registry.paas-system.svc.cluster.local:5000
 REGISTRY_IP   := 10.96.0.50
+CHART         := deploy/helm/paas
+KIND_VALUES   := deploy/kind/values.yaml
 
-registry: ## Registry interno + namespace de builds, y configura el nodo para descargar de él
-	$(KUBECTL) apply -f deploy/system/
-	$(KUBECTL) -n paas-system rollout status deploy/registry --timeout=120s
-	@# El containerd del nodo kind descarga del registry por HTTP usando su IP fija.
+registry: ## Registry interno + namespace de builds (con el chart), para correr API y operator localmente
+	$(HELM) upgrade --install paas $(CHART) -n paas-system --create-namespace -f $(KIND_VALUES) \
+		--set api.enabled=false --set operator.enabled=false --set postgres.enabled=false --wait
+	@$(MAKE) --no-print-directory node-registry
+
+# El containerd del nodo kind descarga del registry por HTTP usando su IP fija.
+node-registry:
 	docker exec $(CLUSTER)-control-plane sh -c 'mkdir -p /etc/containerd/certs.d/$(REGISTRY_HOST) && \
 		printf "server = \"http://$(REGISTRY_IP):5000\"\n\n[host.\"http://$(REGISTRY_IP):5000\"]\n  capabilities = [\"pull\", \"resolve\"]\n" \
 		> /etc/containerd/certs.d/$(REGISTRY_HOST)/hosts.toml'
+
+IMAGE_TAG := dev-$(shell date +%s)
+
+deploy: install-crd ## Toda la plataforma dentro de kind con Helm → http://paas.localhost:8080
+	docker build -t paas:$(IMAGE_TAG) .
+	kind load docker-image paas:$(IMAGE_TAG) --name $(CLUSTER)
+	$(HELM) upgrade --install paas $(CHART) -n paas-system --create-namespace -f $(KIND_VALUES) \
+		--set image.tag=$(IMAGE_TAG) --wait
+	@$(MAKE) --no-print-directory node-registry
 
 db: ## Levanta Postgres de desarrollo (localhost:5433)
 	docker compose -p paas -f deploy/dev/compose.yaml up -d --wait
@@ -56,10 +70,10 @@ db-stop: ## Detiene Postgres (los datos se conservan)
 	docker compose -p paas -f deploy/dev/compose.yaml stop
 
 crd: ## Regenera los CRDs (App, Database) desde el código Rust
-	cargo run $(MANIFEST) -q -p paas-operator -- crd > deploy/crds/paas.yaml
+	cargo run $(MANIFEST) -q -p paas-operator -- crd > $(CHART)/crds/paas.yaml
 
 install-crd: crd ## Instala/actualiza los CRDs en el cluster
-	$(KUBECTL) apply --server-side -f deploy/crds/paas.yaml
+	$(KUBECTL) apply --server-side -f $(CHART)/crds/paas.yaml
 
 operator: ## Ejecuta el operator localmente
 	cargo run $(MANIFEST) -p paas-operator
