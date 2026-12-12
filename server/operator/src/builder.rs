@@ -10,8 +10,10 @@ use std::collections::BTreeMap;
 use k8s_openapi::api::batch::v1::{Job, JobSpec};
 use k8s_openapi::api::core::v1::{
     AppArmorProfile, Container, EmptyDirVolumeSource, EnvVar, EnvVarSource, PodSpec,
-    PodTemplateSpec, SeccompProfile, SecretKeySelector, SecurityContext, Volume, VolumeMount,
+    PodTemplateSpec, ResourceRequirements, SeccompProfile, SecretKeySelector, SecurityContext,
+    Volume, VolumeMount,
 };
+use k8s_openapi::apimachinery::pkg::api::resource::Quantity;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
 use kube::ResourceExt;
 use paas_core::{BUILD_APP_LABEL, Build, MANAGED_BY_LABEL, MANAGED_BY_VALUE};
@@ -121,6 +123,18 @@ pub fn job(build: &Build, config: &Config, with_token: bool) -> Job {
                 type_: "Unconfined".to_string(),
                 ..Default::default()
             }),
+            ..Default::default()
+        }),
+        // Un build no puede acaparar el nodo.
+        resources: Some(ResourceRequirements {
+            requests: Some(BTreeMap::from([
+                ("cpu".to_string(), Quantity("250m".to_string())),
+                ("memory".to_string(), Quantity("256Mi".to_string())),
+            ])),
+            limits: Some(BTreeMap::from([
+                ("cpu".to_string(), Quantity("2".to_string())),
+                ("memory".to_string(), Quantity("3Gi".to_string())),
+            ])),
             ..Default::default()
         }),
         volume_mounts: Some(vec![VolumeMount {

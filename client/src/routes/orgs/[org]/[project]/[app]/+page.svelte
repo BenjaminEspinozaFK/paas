@@ -39,6 +39,8 @@
 
 	const app = $derived(live?.apps.find((a) => a.name === appName) ?? null);
 	const canEdit = $derived(can(org?.role, 'developer'));
+	/** Un proyecto vencido se puede ver y borrar, pero no cambiar. */
+	const canChange = $derived(canEdit && app?.phase !== 'Suspended');
 
 	// ---- Formulario de configuración (no se pisa con las actualizaciones en vivo) ----
 	let image = $state('');
@@ -46,6 +48,7 @@
 	let env = $state<EnvVar[]>([]);
 	let database = $state('');
 	let routes = $state<Route[]>([]);
+	let autoSleep = $state(false);
 	/** Repositorio, si la app se construye desde Git. */
 	let source = $state<GitSource | null>(null);
 	/** Variables secretas que ya tienen valor guardado (el campo vacío = no cambiar). */
@@ -63,6 +66,7 @@
 			env: env.map((v) => ({ name: v.name, value: v.value, secret: !!v.secret })),
 			database,
 			routes: routes.map((r) => ({ path: r.path, app: r.app, stripPrefix: !!r.stripPrefix })),
+			autoSleep,
 			source
 		});
 
@@ -74,6 +78,7 @@
 		savedSecrets = new Set(a.env.filter((v) => v.secret).map((v) => v.name));
 		database = a.database ?? '';
 		routes = a.routes.map((r) => ({ ...r, stripPrefix: !!r.stripPrefix }));
+		autoSleep = a.autoSleep;
 		source = a.source ? { ...a.source } : null;
 		snapshot = formState();
 		formLoadedFor = a.name;
@@ -100,7 +105,8 @@
 				port,
 				env: env.filter((v) => v.name.trim()),
 				database: database || null,
-				routes: routes.filter((r) => r.path.trim() && r.app)
+				routes: routes.filter((r) => r.path.trim() && r.app),
+				autoSleep
 			});
 			live?.upsert(updated);
 			resetForm(updated);
@@ -115,6 +121,21 @@
 
 	// ---- Escalado ----
 	let scaleError = $state<string | null>(null);
+
+	// ---- Despertar (apps dormidas por falta de visitas) ----
+	let waking = $state(false);
+	let wakeError = $state<string | null>(null);
+	async function wake() {
+		waking = true;
+		wakeError = null;
+		try {
+			live?.upsert(await api.post<AppView>(`${appPath}/wake`));
+		} catch (err) {
+			wakeError = i18n.error(err);
+		} finally {
+			waking = false;
+		}
+	}
 	async function scale(replicas: number) {
 		scaleError = null;
 		try {
@@ -201,7 +222,7 @@
 				{/if}
 			</p>
 		</div>
-		{#if app.url && app.phase !== 'Stopped'}
+		{#if app.url && app.phase !== 'Stopped' && app.phase !== 'Suspended'}
 			<a class="btn-primary" href={app.url} target="_blank" rel="noopener noreferrer">
 				{t('app.open')}
 				<svg class="size-4" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor">
@@ -222,9 +243,9 @@
 					<h2 class="font-semibold text-red-800">{t(`issue.${app.issue}` as const, { port: app.port })}</h2>
 					<p class="mt-1 text-sm text-red-700/90">{t(`issue.${app.issue}.hint` as const)}</p>
 					<div class="mt-3 flex flex-wrap gap-2">
-						{#if canEdit && app.issue === 'PortNotListening'}
+						{#if canChange && app.issue === 'PortNotListening'}
 							<button class="btn-secondary py-1.5" onclick={() => focusField('port')}>{t('app.fixPort')}</button>
-						{:else if canEdit && app.issue === 'ImagePullFailed'}
+						{:else if canChange && app.issue === 'ImagePullFailed'}
 							<button class="btn-secondary py-1.5" onclick={() => focusField('image')}>{t('app.fixImage')}</button>
 						{/if}
 						{#if app.issue === 'BuildFailed'}
@@ -251,6 +272,14 @@
 			<span class="size-2 animate-pulse rounded-full bg-violet-500"></span>
 			{t('build.firstBuildRunning')}
 		</div>
+	{:else if app.phase === 'Suspended'}
+		<div class="mb-6 rounded-lg border border-orange-200 bg-orange-50 px-3 py-2 text-sm text-orange-800">{t('app.suspendedHint')}</div>
+	{:else if app.phase === 'Sleeping'}
+		<div class="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2 text-sm text-indigo-800">
+			<span>{t('app.sleepingHint')}</span>
+			<button class="btn-secondary px-2.5 py-1 text-xs" onclick={wake} disabled={waking}>{t('app.wake')}</button>
+		</div>
+		{#if wakeError}<p class="alert-error -mt-4 mb-6">{wakeError}</p>{/if}
 	{:else if app.phase === 'Stopped'}
 		<div class="mb-6 rounded-lg border border-zinc-200 bg-zinc-100 px-3 py-2 text-sm text-zinc-600">{t('app.stoppedHint')}</div>
 	{:else if app.phase === 'Pending'}
@@ -277,7 +306,7 @@
 				<div class="text-2xl font-semibold tabular-nums">
 					{app.readyReplicas}<span class="text-base font-normal text-zinc-400"> / {app.replicas}</span>
 				</div>
-				{#if canEdit}
+				{#if canChange}
 					<div class="flex items-center rounded-lg border border-zinc-200">
 						<button class="px-3 py-1.5 text-zinc-600 hover:bg-zinc-50 disabled:opacity-30" disabled={app.replicas <= 0} onclick={() => scale(app.replicas - 1)} aria-label="-1">−</button>
 						<span class="border-x border-zinc-200 px-3 py-1.5 text-sm tabular-nums">{app.replicas}</span>
@@ -288,7 +317,7 @@
 			<!-- Barra de réplicas listas -->
 			<div class="mt-3 flex gap-1">
 				{#each Array.from({ length: Math.max(app.replicas, 1) }, (_, i) => i) as i (i)}
-					<div class="h-1.5 flex-1 rounded-full {app.replicas === 0 ? 'bg-zinc-200' : i < app.readyReplicas ? 'bg-emerald-500' : 'bg-amber-300'}"></div>
+					<div class="h-1.5 flex-1 rounded-full {app.replicas === 0 || app.phase === 'Suspended' || app.phase === 'Sleeping' ? 'bg-zinc-200' : i < app.readyReplicas ? 'bg-emerald-500' : 'bg-amber-300'}"></div>
 				{/each}
 			</div>
 			{#if scaleError}<p class="mt-2 text-xs text-red-600">{scaleError}</p>{/if}
@@ -302,7 +331,7 @@
 					<span class="text-xs text-zinc-500">{t('app.restarts', { count: app.restarts })}</span>
 				{/if}
 			</div>
-			{#if canEdit}
+			{#if canChange}
 				<div class="mt-3 flex gap-2">
 					{#if app.replicas === 0}
 						<button class="btn-secondary flex-1 py-1.5" onclick={() => scale(1)}>▶ {t('app.start')}</button>
@@ -320,7 +349,7 @@
 
 	<!-- Despliegues (apps que se construyen desde Git) -->
 	{#if app.source}
-		<DeploymentsSection {app} builds={appBuilds} {appPath} {canEdit} />
+		<DeploymentsSection {app} builds={appBuilds} {appPath} canEdit={canChange} />
 	{/if}
 
 	<!-- Logs -->
@@ -368,31 +397,31 @@
 		</div>
 		<div class="space-y-5 px-5 py-5">
 			{#if source}
-				<SourceFields bind:source disabled={!canEdit} idPrefix="cfg-src" />
+				<SourceFields bind:source disabled={!canChange} idPrefix="cfg-src" />
 				<div class="w-40">
 					<label class="label" for="port">{t('app.port')}</label>
-					<input id="port" class="input" type="number" min="1" max="65535" bind:value={port} disabled={!canEdit} required />
+					<input id="port" class="input" type="number" min="1" max="65535" bind:value={port} disabled={!canChange} required />
 				</div>
 			{:else}
 				<div class="grid gap-4 sm:grid-cols-[1fr_140px]">
 					<div>
 						<label class="label" for="image">{t('app.image')}</label>
-						<input id="image" class="input font-mono" bind:value={image} disabled={!canEdit} required spellcheck="false" />
+						<input id="image" class="input font-mono" bind:value={image} disabled={!canChange} required spellcheck="false" />
 					</div>
 					<div>
 						<label class="label" for="port">{t('app.port')}</label>
-						<input id="port" class="input" type="number" min="1" max="65535" bind:value={port} disabled={!canEdit} required />
+						<input id="port" class="input" type="number" min="1" max="65535" bind:value={port} disabled={!canChange} required />
 					</div>
 				</div>
 			{/if}
 			<div>
 				<span class="label">{t('app.env')}</span>
-				<EnvEditor bind:env disabled={!canEdit} {savedSecrets} />
+				<EnvEditor bind:env disabled={!canChange} {savedSecrets} />
 			</div>
 			<div class="grid gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
 				<div>
 					<label class="label" for="database">{t('app.database')}</label>
-					<select id="database" class="input" bind:value={database} disabled={!canEdit}>
+					<select id="database" class="input" bind:value={database} disabled={!canChange}>
 						<option value="">{t('app.databaseNone')}</option>
 						{#each live?.databases ?? [] as db (db.name)}<option value={db.name}>{db.name} · Postgres {db.version}</option>{/each}
 					</select>
@@ -401,12 +430,19 @@
 				<div>
 					<span class="label">{t('app.routes')}</span>
 					<p class="hint mt-0 mb-2">{t('app.routesHint')}</p>
-					<RoutesEditor bind:routes targets={routeTargets} {host} disabled={!canEdit} />
+					<RoutesEditor bind:routes targets={routeTargets} {host} disabled={!canChange} />
 				</div>
+				<label class="flex items-start gap-2.5 text-sm">
+					<input type="checkbox" class="mt-0.5 size-4 rounded border-zinc-300 text-brand-600" bind:checked={autoSleep} disabled={!canChange} />
+					<span>
+						<span class="font-medium text-zinc-700">{t('app.autoSleep')}</span>
+						<span class="hint mt-0.5 block">{t('app.autoSleepHint')}</span>
+					</span>
+				</label>
 			</div>
 			{#if formError}<p class="alert-error">{formError}</p>{/if}
 		</div>
-		{#if canEdit}
+		{#if canChange}
 			<div class="flex items-center justify-end gap-3 rounded-b-xl border-t border-zinc-100 bg-zinc-50/60 px-5 py-3">
 				{#if saved}<span class="text-sm text-emerald-600">✓ {t('app.saved')}</span>{/if}
 				{#if dirty}

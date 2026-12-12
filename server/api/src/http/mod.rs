@@ -14,3 +14,4 @@ pub mod oidc;
 pub mod orgs;
 pub mod projects;
 pub mod users;
+pub mod waker;

@@ -1,7 +1,17 @@
 // Tipos de la API (espejo de server/api/src/domain/models.rs).
 
 export type Role = 'viewer' | 'developer' | 'admin' | 'owner';
-export type Phase = 'Pending' | 'Deploying' | 'Running' | 'Stopped' | 'Failed' | 'Building';
+export type Phase =
+	| 'Pending'
+	| 'Deploying'
+	| 'Running'
+	| 'Stopped'
+	| 'Failed'
+	| 'Building'
+	/** El proyecto venció: apagada sin perder nada. */
+	| 'Suspended'
+	/** Apagada por falta de visitas; despierta con la siguiente. */
+	| 'Sleeping';
 
 /** Problemas que el operator reconoce (ver server/operator/src/diagnose.rs). */
 export type AppIssue =
@@ -12,7 +22,8 @@ export type AppIssue =
 	| 'ConfigError'
 	| 'Unschedulable'
 	| 'DeployTimeout'
-	| 'BuildFailed';
+	| 'BuildFailed'
+	| 'QuotaExceeded';
 
 /** Repositorio Git desde el que la plataforma construye la app. */
 export interface GitSource {
@@ -96,6 +107,8 @@ export interface Org {
 	slug: string;
 	name: string;
 	role: Role;
+	/** Al vencer, todos sus proyectos se suspenden (sin borrar nada). */
+	expiresAt: string | null;
 }
 
 export interface Member {
@@ -110,6 +123,30 @@ export interface Project {
 	name: string;
 	namespace: string;
 	createdAt: string;
+	expiresAt: string | null;
+}
+
+/** Uso actual frente al límite (cantidades de Kubernetes: "500m", "1Gi"…). */
+export interface UsageItem {
+	used: string;
+	hard: string;
+}
+
+export interface ProjectUsage {
+	cpu: UsageItem;
+	memory: UsageItem;
+	storage: UsageItem;
+	pods: UsageItem;
+	/** La cuota fue ajustada para este proyecto (si no, es la de la plataforma). */
+	custom: boolean;
+}
+
+/** Cuota a medida; `null` en un campo = el valor por defecto de la plataforma. */
+export interface QuotaOverride {
+	cpu: string | null;
+	memory: string | null;
+	storage: string | null;
+	pods: number | null;
 }
 
 export interface EnvVar {
@@ -127,7 +164,7 @@ export interface Route {
 	stripPrefix?: boolean;
 }
 
-export type DatabasePhase = 'Pending' | 'Provisioning' | 'Ready' | 'Failed';
+export type DatabasePhase = 'Pending' | 'Provisioning' | 'Ready' | 'Failed' | 'Suspended';
 
 export interface DatabaseView {
 	name: string;
@@ -163,6 +200,7 @@ export interface AppView {
 	readyReplicas: number;
 	env: EnvVar[];
 	host: string | null;
+	autoSleep: boolean;
 	database: string | null;
 	source: GitSource | null;
 	latestBuild: BuildSummary | null;
@@ -177,6 +215,12 @@ export interface AppView {
 
 export interface UserRow extends User {
 	createdAt: string;
+}
+
+/** Fecha de término efectiva: la primera entre la del proyecto y la de su organización. */
+export function effectiveExpiry(...dates: (string | null | undefined)[]): string | null {
+	const set = dates.filter((d): d is string => !!d).sort((a, b) => Date.parse(a) - Date.parse(b));
+	return set[0] ?? null;
 }
 
 export const ROLES: Role[] = ['viewer', 'developer', 'admin', 'owner'];

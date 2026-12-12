@@ -42,6 +42,9 @@ pub struct OrgAccess {
     pub slug: String,
     pub name: String,
     pub role: Role,
+    /// Fecha de término de la organización (sus proyectos se suspenden al vencer).
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub expires_at: Option<OffsetDateTime>,
 }
 
 /// Organización en el listado de inicio.
@@ -74,6 +77,77 @@ pub struct Project {
     pub namespace: String,
     #[serde(with = "time::serde::rfc3339")]
     pub created_at: OffsetDateTime,
+    /// Fecha de término propia del proyecto (ver también la de la organización).
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub expires_at: Option<OffsetDateTime>,
+    /// Cuota distinta a la de la plataforma, si un admin la ajustó.
+    #[serde(skip)]
+    #[sqlx(flatten)]
+    pub quota_override: QuotaOverride,
+}
+
+/// Límites de recursos de un proyecto (cantidades de Kubernetes).
+#[derive(Clone, Debug, PartialEq, serde::Deserialize, Serialize)]
+pub struct Quota {
+    /// Núcleos de CPU (límite total), p. ej. `4` o `1500m`.
+    pub cpu: String,
+    /// Memoria (límite total), p. ej. `4Gi`.
+    pub memory: String,
+    /// Espacio en volúmenes, p. ej. `10Gi`.
+    pub storage: String,
+    /// Réplicas (pods) a la vez.
+    pub pods: i32,
+}
+
+/// Cuota guardada para un proyecto: `None` = valor por defecto.
+#[derive(Clone, Debug, Default, PartialEq, sqlx::FromRow, serde::Deserialize)]
+pub struct QuotaOverride {
+    #[serde(rename = "cpu", default)]
+    pub quota_cpu: Option<String>,
+    #[serde(rename = "memory", default)]
+    pub quota_memory: Option<String>,
+    #[serde(rename = "storage", default)]
+    pub quota_storage: Option<String>,
+    #[serde(rename = "pods", default)]
+    pub quota_pods: Option<i32>,
+}
+
+impl QuotaOverride {
+    /// Cuota efectiva: lo ajustado, y el resto desde los valores por defecto.
+    pub fn effective(&self, default: &Quota) -> Quota {
+        Quota {
+            cpu: self
+                .quota_cpu
+                .clone()
+                .unwrap_or_else(|| default.cpu.clone()),
+            memory: self
+                .quota_memory
+                .clone()
+                .unwrap_or_else(|| default.memory.clone()),
+            storage: self
+                .quota_storage
+                .clone()
+                .unwrap_or_else(|| default.storage.clone()),
+            pods: self.quota_pods.unwrap_or(default.pods),
+        }
+    }
+}
+
+/// Uso actual frente al límite, por recurso.
+#[derive(Debug, Serialize)]
+pub struct UsageItem {
+    pub used: String,
+    pub hard: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ProjectUsage {
+    pub cpu: UsageItem,
+    pub memory: UsageItem,
+    pub storage: UsageItem,
+    pub pods: UsageItem,
+    /// Si la cuota es la de la plataforma o una ajustada para este proyecto.
+    pub custom: bool,
 }
 
 /// Invitación por link (sin el token: ese solo se muestra al crearla).
@@ -132,6 +206,7 @@ pub struct AppView {
     pub ready_replicas: i32,
     pub env: Vec<EnvVar>,
     pub host: Option<String>,
+    pub auto_sleep: bool,
     /// Base de datos conectada.
     pub database: Option<String>,
     /// Repositorio desde el que se construye (si no usa una imagen fija).
@@ -201,6 +276,7 @@ impl From<&App> for AppView {
                 })
                 .collect(),
             host: app.spec.host.clone(),
+            auto_sleep: app.spec.auto_sleep,
             database: app.spec.database.clone(),
             source: app.spec.source.clone(),
             latest_build: app.status.as_ref().and_then(|s| s.latest_build.clone()),

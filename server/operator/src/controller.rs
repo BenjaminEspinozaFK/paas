@@ -22,14 +22,14 @@ use kube::{Api, Client, Resource, ResourceExt};
 use paas_core::{
     App, AppIssue, AppPhase, AppStatus, Build, BuildPhase, BuildSummary, COMPONENT_LABEL, Database,
     DatabasePhase, DatabaseStatus, FIELD_MANAGER, INSTANCE_LABEL, MANAGED_BY_LABEL,
-    MANAGED_BY_VALUE, POSTGRES_PORT, database_secret_name,
+    MANAGED_BY_VALUE, POSTGRES_PORT, SUSPENDED_ANNOTATION, database_secret_name,
 };
 use serde_json::json;
 use tokio::sync::Mutex;
 use tracing::{info, warn};
 
 use crate::config::Config;
-use crate::{builds, database, diagnose, resources, status};
+use crate::{builds, database, diagnose, resources, sleep, status};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -148,7 +148,12 @@ pub async fn run(client: Client, config: Config) -> anyhow::Result<()> {
             }
         });
 
-    futures::join!(app_controller, database_controller, build_controller);
+    futures::join!(
+        app_controller,
+        database_controller,
+        build_controller,
+        sleep::run(ctx.clone()),
+    );
     info!("operator detenido");
     Ok(())
 }
@@ -238,11 +243,17 @@ async fn reconcile_app(app: Arc<App>, ctx: Arc<Context>) -> Result<Action, Error
             &Patch::Apply(resources::service(&name, &namespace, &owner)),
         )
         .await?;
+    let ready = deployment
+        .status
+        .as_ref()
+        .and_then(|s| s.ready_replicas)
+        .unwrap_or(0);
+    let waking = waking_backends(&ctx, &app, &namespace, ready).await?;
     apply_routing(
         &ctx,
         &namespace,
         &name,
-        resources::routing(&app, &name, &namespace, &host, &owner, &ctx.config),
+        resources::routing(&app, &name, &namespace, &host, &owner, &ctx.config, &waking),
     )
     .await?;
     ensure_isolation(&ctx, &namespace).await?;
@@ -281,7 +292,14 @@ async fn reconcile_app(app: Arc<App>, ctx: Arc<Context>) -> Result<Action, Error
 
     // Mientras la App no esté estable revisamos seguido: algunos problemas
     // (como un puerto equivocado) se detectan por tiempo, no por un evento.
-    let every = if settled { 300 } else { 15 };
+    let every = if !waking.is_empty() {
+        // Para devolverle el tráfico a la app (o a sus rutas) apenas esté lista.
+        5
+    } else if settled {
+        300
+    } else {
+        15
+    };
     let every = poll_every.map_or(every, |poll| every.min(poll));
     Ok(Action::requeue(Duration::from_secs(every)))
 }
@@ -303,11 +321,12 @@ async fn waiting_for_image(
             &Patch::Apply(resources::service(&name, namespace, owner)),
         )
         .await?;
+    let waking = waking_backends(ctx, app, namespace, 0).await?;
     apply_routing(
         ctx,
         namespace,
         &name,
-        resources::routing(app, &name, namespace, host, owner, &ctx.config),
+        resources::routing(app, &name, namespace, host, owner, &ctx.config, &waking),
     )
     .await?;
     ensure_isolation(ctx, namespace).await?;
@@ -346,6 +365,53 @@ async fn waiting_for_image(
         )
         .await?;
     Ok(Action::requeue(Duration::from_secs(15)))
+}
+
+/// ¿El tráfico de esta App debe ir al despertador? Sí si tiene autoSleep, está
+/// encendida (ni en 0 ni suspendida) y no tiene réplicas listas: dormida o
+/// despertando. Así quien la visita ve "despertando…" en vez de un error.
+fn needs_waker(app: &App, ready: i32) -> bool {
+    app.spec.auto_sleep
+        && app.spec.replicas > 0
+        && ready == 0
+        && !app.annotations().contains_key(SUSPENDED_ANNOTATION)
+}
+
+/// Apps (esta y los destinos de sus rutas) cuyo tráfico va al despertador.
+/// Si hay alguna, asegura el Service del despertador en el namespace.
+async fn waking_backends(
+    ctx: &Context,
+    app: &App,
+    namespace: &str,
+    ready: i32,
+) -> Result<HashSet<String>, Error> {
+    let mut waking = HashSet::new();
+    let Some(sleep) = &ctx.config.sleep else {
+        return Ok(waking);
+    };
+    if needs_waker(app, ready) {
+        waking.insert(app.name_any());
+    }
+    if !app.spec.routes.is_empty() {
+        let apps = Api::<App>::namespaced(ctx.client.clone(), namespace);
+        for target in apps.list(&ListParams::default()).await?.items {
+            let target_ready = target.status.as_ref().map_or(0, |s| s.ready_replicas);
+            let routed = app.spec.routes.iter().any(|r| r.app == target.name_any());
+            if routed && needs_waker(&target, target_ready) {
+                waking.insert(target.name_any());
+            }
+        }
+    }
+    if !waking.is_empty() {
+        Api::<Service>::namespaced(ctx.client.clone(), namespace)
+            .patch(
+                resources::WAKER_SERVICE,
+                &apply(),
+                &Patch::Apply(resources::waker_service(namespace, sleep)),
+            )
+            .await?;
+    }
+    Ok(waking)
 }
 
 /// Aplica el Ingress principal y los de las rutas, y borra los de rutas que
@@ -464,7 +530,11 @@ async fn reconcile_database(db: Arc<Database>, ctx: Arc<Context>) -> Result<Acti
         .and_then(|s| s.ready_replicas)
         .unwrap_or(0)
         >= 1;
+    let suspended = db
+        .annotations()
+        .contains_key(paas_core::SUSPENDED_ANNOTATION);
     let (phase, issue, message) = match (diagnosis, ready) {
+        _ if suspended => (DatabasePhase::Suspended, None, None),
         (Some(d), _) => (DatabasePhase::Failed, Some(d.issue), Some(d.detail)),
         (None, true) => (DatabasePhase::Ready, None, None),
         (None, false) => (DatabasePhase::Provisioning, None, None),

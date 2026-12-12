@@ -6,9 +6,13 @@ use std::path::PathBuf;
 use anyhow::Context as _;
 use paas_core::DEFAULT_REGISTRY;
 
+use crate::domain::Quota;
+
 #[derive(Clone)]
 pub struct Config {
     pub addr: SocketAddr,
+    /// Despertador de las apps dormidas: recibe sus visitas desde el Ingress.
+    pub waker_addr: SocketAddr,
     pub database_url: String,
     /// Carpeta con el frontend compilado (`client/build`, relativa a donde se ejecuta). Si no existe, solo se sirve la API.
     pub web_dir: PathBuf,
@@ -29,6 +33,10 @@ pub struct Config {
     /// peticiones a la URL del repo: limitar los hosts evita que se use para
     /// sondear servicios internos (SSRF).
     pub git_allowed_hosts: Vec<String>,
+    /// Cuota por defecto de cada proyecto.
+    pub default_quota: Quota,
+    /// Confiar en `X-Forwarded-For` (la API está detrás de un proxy como Traefik).
+    pub trust_proxy: bool,
 }
 
 /// Proveedor OIDC (Google, Microsoft, Keycloak, Authentik, Dex…).
@@ -75,6 +83,9 @@ impl Config {
             addr: env_or("PAAS_API_ADDR", "127.0.0.1:8090")
                 .parse()
                 .context("PAAS_API_ADDR inválida")?,
+            waker_addr: env_or("PAAS_WAKER_ADDR", "127.0.0.1:8091")
+                .parse()
+                .context("PAAS_WAKER_ADDR inválida")?,
             database_url: env_or("DATABASE_URL", "postgres://paas:paas@127.0.0.1:5433/paas"),
             web_dir: env_or("PAAS_WEB_DIR", "client/build").into(),
             secure_cookies: env_or("PAAS_SECURE_COOKIES", "false") == "true",
@@ -95,6 +106,15 @@ impl Config {
             .map(|h| h.trim().to_lowercase())
             .filter(|h| !h.is_empty())
             .collect(),
+            default_quota: Quota {
+                cpu: env_or("PAAS_PROJECT_CPU", "4"),
+                memory: env_or("PAAS_PROJECT_MEMORY", "4Gi"),
+                storage: env_or("PAAS_PROJECT_STORAGE", "10Gi"),
+                pods: env_or("PAAS_PROJECT_PODS", "20")
+                    .parse()
+                    .context("PAAS_PROJECT_PODS debe ser un número")?,
+            },
+            trust_proxy: env_or("PAAS_TRUST_PROXY", "false") == "true",
         })
     }
 }

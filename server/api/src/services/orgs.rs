@@ -30,6 +30,7 @@ pub async fn access(state: &AppState, user: &User, slug: &str, min: Role) -> App
         slug: org.slug,
         name: org.name,
         role,
+        expires_at: org.expires_at,
     })
 }
 
@@ -61,6 +62,7 @@ pub async fn create(state: &AppState, user: &User, input: CreateOrg) -> AppResul
         slug: input.slug,
         name,
         role: Role::Owner,
+        expires_at: None,
     })
 }
 

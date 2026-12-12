@@ -12,6 +12,7 @@ pub struct OrgWithRole {
     pub name: String,
     /// Rol del usuario consultado; `None` si no es miembro.
     pub role: Option<String>,
+    pub expires_at: Option<time::OffsetDateTime>,
 }
 
 pub async fn find_with_role(
@@ -20,7 +21,7 @@ pub async fn find_with_role(
     user_id: Uuid,
 ) -> sqlx::Result<Option<OrgWithRole>> {
     sqlx::query_as(
-        "SELECT o.id, o.slug, o.name, m.role
+        "SELECT o.id, o.slug, o.name, m.role, o.expires_at
          FROM organizations o
          LEFT JOIN memberships m ON m.org_id = o.id AND m.user_id = $2
          WHERE o.slug = $1",
@@ -137,4 +138,17 @@ pub async fn add_member_keep_highest(
     .execute(db)
     .await
     .map(|_| ())
+}
+
+pub async fn set_expiration(
+    db: &PgPool,
+    org_id: Uuid,
+    expires_at: Option<time::OffsetDateTime>,
+) -> sqlx::Result<()> {
+    sqlx::query("UPDATE organizations SET expires_at = $2 WHERE id = $1")
+        .bind(org_id)
+        .bind(expires_at)
+        .execute(db)
+        .await
+        .map(|_| ())
 }

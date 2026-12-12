@@ -11,6 +11,7 @@ mod controller;
 mod database;
 mod diagnose;
 mod resources;
+mod sleep;
 mod status;
 
 use kube::CustomResourceExt;

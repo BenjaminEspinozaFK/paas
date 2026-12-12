@@ -5,13 +5,16 @@
 	import DatabasesSection from '#lib/components/DatabasesSection.svelte';
 	import EmptyState from '#lib/components/EmptyState.svelte';
 	import EnvEditor from '#lib/components/EnvEditor.svelte';
+	import Expiry from '#lib/components/Expiry.svelte';
+	import UsageCard from '#lib/components/UsageCard.svelte';
 	import SourceFields from '#lib/components/SourceFields.svelte';
 	import Modal from '#lib/components/Modal.svelte';
 	import StatusBadge from '#lib/components/StatusBadge.svelte';
 	import { slugify } from '#lib/utils/format.ts';
 	import { i18n, t } from '#lib/i18n/index.svelte.ts';
 	import { ProjectLive } from '#lib/stores/live.svelte.ts';
-	import { can, type AppView, type EnvVar, type GitSource, type Org, type Project } from '#lib/api/types.ts';
+	import { session } from '#lib/stores/session.svelte.ts';
+	import { can, effectiveExpiry, type AppView, type EnvVar, type GitSource, type Org, type Project } from '#lib/api/types.ts';
 
 	const orgSlug = $derived(page.params.org as string);
 	const projectSlug = $derived(page.params.project as string);
@@ -36,8 +39,20 @@
 		return () => stream.stop();
 	});
 
-	const canEdit = $derived(can(org?.role, 'developer'));
+	/** Vencido (por su fecha o la de la organización): se puede ver y borrar, no cambiar. */
+	const expired = $derived.by(() => {
+		const at = effectiveExpiry(project?.expiresAt, org?.expiresAt);
+		return !!at && Date.parse(at) <= Date.now();
+	});
+	const canEdit = $derived(can(org?.role, 'developer') && !expired);
 	const canAdmin = $derived(can(org?.role, 'admin'));
+
+	// ---- Fecha de término ----
+	let expiry = $state<Expiry | null>(null);
+
+	async function saveExpiry(expiresAt: string | null) {
+		project = await api.put<Project>(`${base}/expiration`, { expiresAt });
+	}
 
 	// ---- Nueva app ----
 	let creating = $state(false);
@@ -48,6 +63,7 @@
 	let replicas = $state(1);
 	let env = $state<EnvVar[]>([]);
 	let database = $state('');
+	let autoSleep = $state(false);
 	let origin = $state<'image' | 'git'>('image');
 	let source = $state<GitSource>(emptySource());
 	let formError = $state<string | null>(null);
@@ -79,6 +95,7 @@
 		replicas = 1;
 		env = [];
 		database = '';
+		autoSleep = false;
 		origin = 'image';
 		source = emptySource();
 		formError = null;
@@ -96,7 +113,8 @@
 				port,
 				replicas,
 				env: env.filter((v) => v.name.trim()),
-				database: database || null
+				database: database || null,
+				autoSleep
 			});
 			live?.upsert(app);
 			creating = false;
@@ -148,6 +166,9 @@
 			{/if}
 		</div>
 	</div>
+
+	<Expiry bind:this={expiry} kind="project" own={project.expiresAt} inherited={org?.expiresAt} canEdit={canAdmin} save={saveExpiry} />
+	<UsageCard {base} canSetQuota={!!session.user?.isAdmin} />
 
 	{#if !live.loaded}
 		<div class="space-y-3">
@@ -207,7 +228,7 @@
 	{/if}
 
 	{#if live.databasesLoaded}
-		<DatabasesSection base={base} databases={live.databases} apps={live.apps} {canEdit} />
+		<DatabasesSection base={base} databases={live.databases} apps={live.apps} canEdit={can(org?.role, 'developer')} canCreate={canEdit} />
 	{/if}
 {:else}
 	<div class="h-40 animate-pulse rounded-xl bg-zinc-100"></div>
@@ -268,6 +289,13 @@
 			<span class="label">{t('app.env')}</span>
 			<EnvEditor bind:env />
 		</div>
+		<label class="flex items-start gap-2.5 text-sm">
+			<input type="checkbox" class="mt-0.5 size-4 rounded border-zinc-300 text-brand-600" bind:checked={autoSleep} />
+			<span>
+				<span class="font-medium text-zinc-700">{t('app.autoSleep')}</span>
+				<span class="hint mt-0.5 block">{t('app.autoSleepHint')}</span>
+			</span>
+		</label>
 		{#if formError}<p class="alert-error">{formError}</p>{/if}
 		<div class="flex justify-end gap-2 pt-2">
 			<button type="button" class="btn-secondary" onclick={() => (creating = false)}>{t('common.cancel')}</button>

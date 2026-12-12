@@ -162,7 +162,15 @@ pub fn stateful_set(
     StatefulSet {
         metadata: metadata(name, namespace, owner),
         spec: Some(StatefulSetSpec {
-            replicas: Some(1),
+            // Una base suspendida (proyecto vencido) se apaga; sus datos quedan en el volumen.
+            replicas: Some(
+                if kube::ResourceExt::annotations(db).contains_key(paas_core::SUSPENDED_ANNOTATION)
+                {
+                    0
+                } else {
+                    1
+                },
+            ),
             service_name: Some(name.to_string()),
             selector: LabelSelector {
                 match_labels: Some(labels(name)),

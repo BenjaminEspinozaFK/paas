@@ -10,8 +10,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{App, MANAGED_BY_LABEL, MANAGED_BY_VALUE};
 
-/// Registry interno por defecto (ver `deploy/system/registry.yaml`).
-pub const DEFAULT_REGISTRY: &str = "registry.paas-system.svc.cluster.local:5000";
+/// Registry interno por defecto: el del chart instalado como `paas` en `paas-system`.
+pub const DEFAULT_REGISTRY: &str = "paas-registry.paas-system.svc.cluster.local:5000";
 
 /// Etiqueta que relaciona Builds (y sus Jobs) con su App.
 pub const BUILD_APP_LABEL: &str = "paas.dev/app";
@@ -171,6 +171,7 @@ mod tests {
                 host: None,
                 database: None,
                 routes: vec![],
+                auto_sleep: false,
                 restarted_at: None,
             },
         );

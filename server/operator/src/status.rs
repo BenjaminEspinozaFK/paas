@@ -2,7 +2,7 @@
 //! de sus réplicas (ver `diagnose`).
 
 use k8s_openapi::api::apps::v1::Deployment;
-use paas_core::{App, AppIssue, AppPhase, AppStatus};
+use paas_core::{App, AppIssue, AppPhase, AppStatus, SLEEPING_ANNOTATION, SUSPENDED_ANNOTATION};
 
 use crate::diagnose::Diagnosis;
 
@@ -23,20 +23,43 @@ pub fn compute(
     let up_to_date =
         st.observed_generation.unwrap_or(0) >= deployment.metadata.generation.unwrap_or(0);
 
-    let deadline_exceeded = st.conditions.unwrap_or_default().into_iter().find(|c| {
+    let conditions = st.conditions.unwrap_or_default();
+    let deadline_exceeded = conditions.iter().find(|c| {
         c.type_ == "Progressing" && c.reason.as_deref() == Some("ProgressDeadlineExceeded")
     });
+    // Si Kubernetes ni siquiera pudo crear las réplicas (p. ej. por la cuota),
+    // no hay pods que diagnosticar: el motivo está en el Deployment.
+    let replica_failure = conditions
+        .iter()
+        .find(|c| c.type_ == "ReplicaFailure" && c.status == "True")
+        .map(|c| {
+            let message = c.message.clone().unwrap_or_default();
+            let issue = if message.contains("exceeded quota") || message.contains("maximum") {
+                AppIssue::QuotaExceeded
+            } else {
+                AppIssue::ConfigError
+            };
+            Diagnosis {
+                issue,
+                detail: message,
+            }
+        });
 
-    let (phase, issue, message) = if desired == 0 {
+    let annotations = kube::ResourceExt::annotations(app);
+    let (phase, issue, message) = if annotations.contains_key(SUSPENDED_ANNOTATION) {
+        (AppPhase::Suspended, None, None)
+    } else if annotations.contains_key(SLEEPING_ANNOTATION) {
+        (AppPhase::Sleeping, None, None)
+    } else if desired == 0 {
         (AppPhase::Stopped, None, None)
-    } else if let Some(d) = diagnosis {
+    } else if let Some(d) = diagnosis.or(replica_failure) {
         // Un problema reconocido manda: es lo que el usuario necesita saber.
         (AppPhase::Failed, Some(d.issue), Some(d.detail))
     } else if let Some(cond) = deadline_exceeded {
         (
             AppPhase::Failed,
             Some(AppIssue::DeployTimeout),
-            cond.message,
+            cond.message.clone(),
         )
     } else if up_to_date && updated >= desired && ready >= desired && total == desired {
         (AppPhase::Running, None, None)
@@ -77,6 +100,7 @@ mod tests {
             restarted_at: None,
             database: None,
             routes: vec![],
+            auto_sleep: false,
         };
         App::new("web", spec)
     }
@@ -151,5 +175,40 @@ mod tests {
         assert_eq!(s.phase, Some(AppPhase::Stopped));
         assert_eq!(s.issue, None);
         assert_eq!(s.restarts, 3);
+    }
+
+    #[test]
+    fn quota_exceeded_is_explained() {
+        let mut d = deploy(1, 1, 1);
+        d.status.as_mut().unwrap().conditions = Some(vec![DeploymentCondition {
+            type_: "ReplicaFailure".into(),
+            status: "True".into(),
+            reason: Some("FailedCreate".into()),
+            message: Some("pods \"web-1\" is forbidden: exceeded quota: paas-limits, requested: limits.cpu=500m".into()),
+            ..Default::default()
+        }]);
+        let s = compute(&app(3), &d, "u".into(), None, 0);
+        assert_eq!(s.phase, Some(AppPhase::Failed));
+        assert_eq!(s.issue, Some(AppIssue::QuotaExceeded));
+    }
+
+    #[test]
+    fn suspended_and_sleeping_apps_keep_their_desired_replicas() {
+        let mut a = app(3);
+        a.metadata.annotations =
+            Some([(SUSPENDED_ANNOTATION.to_string(), "expired".to_string())].into());
+        assert_eq!(paas_core::effective_replicas(&a), 0);
+        assert_eq!(a.spec.replicas, 3, "lo pedido por el usuario no cambia");
+        assert_eq!(
+            compute(&a, &deploy(0, 0, 0), "u".into(), None, 0).phase,
+            Some(AppPhase::Suspended)
+        );
+
+        a.metadata.annotations = Some([(SLEEPING_ANNOTATION.to_string(), "t".to_string())].into());
+        assert_eq!(paas_core::effective_replicas(&a), 0);
+        assert_eq!(
+            compute(&a, &deploy(0, 0, 0), "u".into(), None, 0).phase,
+            Some(AppPhase::Sleeping)
+        );
     }
 }

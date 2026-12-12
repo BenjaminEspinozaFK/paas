@@ -4,6 +4,8 @@ use std::collections::HashSet;
 
 use paas_core::{EnvVar, GitSource, POSTGRES_VERSIONS, Route};
 
+use super::QuotaOverride;
+
 use crate::error::{AppError, AppResult};
 
 /// Identificador apto para Kubernetes (DNS-1035): minúsculas, dígitos y
@@ -176,6 +178,45 @@ pub fn git_source(source: GitSource) -> AppResult<GitSource> {
         branch: branch.to_string(),
         ..source
     })
+}
+
+/// Cantidad de Kubernetes: un número (con decimales) y un sufijo permitido.
+fn quantity(field: &'static str, value: &str, suffixes: &[&str]) -> AppResult<()> {
+    let number = suffixes
+        .iter()
+        .find_map(|s| value.strip_suffix(s))
+        .unwrap_or(value);
+    // Solo dígitos y un punto: `f64` aceptaría también "inf" o "1e3".
+    let valid = !number.is_empty()
+        && number.len() <= 10
+        && number.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+        && number.parse::<f64>().is_ok_and(|n| n > 0.0)
+        && (number != value || suffixes.contains(&""));
+    if valid {
+        Ok(())
+    } else {
+        Err(AppError::validation(
+            field,
+            format!("invalid amount {value:?}"),
+        ))
+    }
+}
+
+/// Cuota de un proyecto (los campos `None` usan el valor por defecto).
+pub fn quota(q: &QuotaOverride) -> AppResult<()> {
+    if let Some(cpu) = &q.quota_cpu {
+        quantity("cpu", cpu, &["m", ""])?;
+    }
+    if let Some(memory) = &q.quota_memory {
+        quantity("memory", memory, &["Mi", "Gi"])?;
+    }
+    if let Some(storage) = &q.quota_storage {
+        quantity("storage", storage, &["Gi"])?;
+    }
+    if q.quota_pods.is_some_and(|p| !(1..=500).contains(&p)) {
+        return Err(AppError::validation("pods", "must be between 1 and 500"));
+    }
+    Ok(())
 }
 
 /// Máximo de rutas por App.
@@ -373,5 +414,26 @@ mod tests {
                 "{path}"
             );
         }
+    }
+
+    #[test]
+    fn quota_amounts() {
+        let q = |cpu: &str, mem: &str, sto: &str, pods: i32| QuotaOverride {
+            quota_cpu: Some(cpu.into()),
+            quota_memory: Some(mem.into()),
+            quota_storage: Some(sto.into()),
+            quota_pods: Some(pods),
+        };
+        assert!(quota(&q("4", "4Gi", "10Gi", 20)).is_ok());
+        assert!(quota(&q("1500m", "512Mi", "1Gi", 1)).is_ok());
+        assert!(quota(&QuotaOverride::default()).is_ok());
+        assert!(quota(&q("abc", "4Gi", "10Gi", 20)).is_err());
+        assert!(quota(&q("4", "4G", "10Gi", 20)).is_err());
+        assert!(quota(&q("4", "4Gi", "10", 20)).is_err());
+        assert!(quota(&q("4", "4Gi", "10Gi", 0)).is_err());
+        assert!(quota(&q("-1", "4Gi", "10Gi", 5)).is_err());
+        assert!(quota(&q("0.5", "1.5Gi", "10Gi", 5)).is_ok());
+        assert!(quota(&q("inf", "4Gi", "10Gi", 5)).is_err());
+        assert!(quota(&q("1e3", "4Gi", "10Gi", 5)).is_err());
     }
 }

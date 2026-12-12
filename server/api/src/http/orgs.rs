@@ -5,6 +5,7 @@ use uuid::Uuid;
 
 use crate::domain::{Member, OrgAccess, OrgSummary, Role, User};
 use crate::error::AppResult;
+use crate::services::expiration::{self, SetExpiration};
 use crate::services::orgs::{self, CreateOrg, SetMember};
 use crate::state::AppState;
 
@@ -54,4 +55,13 @@ pub async fn remove_member(
 ) -> AppResult<StatusCode> {
     orgs::remove_member(&state, &user, &org, member_id).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn set_expiration(
+    State(state): State<AppState>,
+    user: User,
+    Path(org): Path<String>,
+    Json(input): Json<SetExpiration>,
+) -> AppResult<Json<OrgAccess>> {
+    Ok(Json(expiration::set_org(&state, &user, &org, input).await?))
 }

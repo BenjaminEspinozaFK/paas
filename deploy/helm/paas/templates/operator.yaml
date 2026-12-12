@@ -1,0 +1,59 @@
+{{- if .Values.operator.enabled }}
+{{- $name := include "paas.fullname" . }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}-operator
+  labels: {{- include "paas.labels" (dict "root" . "component" "operator") | nindent 4 }}
+spec:
+  replicas: 1
+  # Nunca dos operators a la vez: reconciliarían lo mismo en paralelo.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: {{- include "paas.selectorLabels" (dict "root" . "component" "operator") | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "paas.selectorLabels" (dict "root" . "component" "operator") | nindent 8 }}
+    spec:
+      serviceAccountName: {{ $name }}-operator
+      securityContext: {{- include "paas.podSecurity" . | nindent 8 }}
+      containers:
+        - name: operator
+          image: {{ include "paas.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: [/usr/local/bin/paas-operator]
+          env:
+            {{- include "paas.sharedEnv" . | nindent 12 }}
+            - name: PAAS_BASE_DOMAIN
+              value: {{ .Values.platform.baseDomain | quote }}
+            - name: PAAS_URL_SCHEME
+              value: {{ .Values.platform.urlScheme | quote }}
+            {{- with .Values.platform.publicPort }}
+            - name: PAAS_PUBLIC_PORT
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.platform.ingressClass }}
+            - name: PAAS_INGRESS_CLASS
+              value: {{ . | quote }}
+            {{- end }}
+            - name: PAAS_INGRESS_CONTROLLER
+              value: {{ .Values.platform.ingressController | quote }}
+            - name: PAAS_INGRESS_NAMESPACE
+              value: {{ .Values.platform.ingressNamespace | quote }}
+            - name: PAAS_REGISTRY_INSECURE
+              value: {{ and .Values.registry.enabled .Values.registry.insecure | quote }}
+            - name: PAAS_BUILDKIT_IMAGE
+              value: {{ .Values.builds.buildkitImage | quote }}
+            {{- if and .Values.api.enabled .Values.platform.ingressMetrics }}
+            - name: PAAS_WAKER
+              value: {{ printf "%s-api.%s.svc.cluster.local:8091" $name .Release.Namespace | quote }}
+            - name: PAAS_INGRESS_METRICS
+              value: {{ .Values.platform.ingressMetrics | quote }}
+            {{- end }}
+            {{- include "paas.extraEnv" .Values.operator.env | nindent 12 }}
+          resources: {{- toYaml .Values.operator.resources | nindent 12 }}
+          securityContext: {{- include "paas.containerSecurity" . | nindent 12 }}
+          {{- include "paas.githubMounts" . | nindent 10 }}
+      {{- include "paas.githubVolumes" . | nindent 6 }}
+{{- end }}

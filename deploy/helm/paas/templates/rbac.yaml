@@ -1,0 +1,173 @@
+{{- /*
+Permisos mínimos. Son de cluster porque cada proyecto es un namespace nuevo.
+Ninguno puede listar Secrets: solo leer los que ya conoce por nombre.
+*/}}
+{{- $name := include "paas.fullname" . }}
+{{- if .Values.operator.enabled }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}-operator
+  labels: {{- include "paas.labels" (dict "root" . "component" "operator") | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $name }}-operator
+  labels: {{- include "paas.labels" (dict "root" . "component" "operator") | nindent 4 }}
+rules:
+  - apiGroups: [paas.dev]
+    resources: [apps, databases, builds]
+    verbs: [get, list, watch, patch]
+  - apiGroups: [paas.dev]
+    resources: [apps/status, databases/status, builds/status]
+    verbs: [patch]
+  - apiGroups: [paas.dev]
+    resources: [builds]             # builds automáticos y limpieza de los viejos
+    verbs: [create, delete]
+  # Lo que genera cada App/Database (se borra solo con ella, por ownerReferences).
+  - apiGroups: [apps]
+    resources: [deployments, statefulsets]
+    verbs: [get, list, watch, create, patch]
+  - apiGroups: [""]
+    resources: [services]
+    verbs: [get, list, watch, create, patch]
+  - apiGroups: [networking.k8s.io]
+    resources: [ingresses]
+    verbs: [get, list, watch, create, patch, delete]
+  - apiGroups: [networking.k8s.io]
+    resources: [networkpolicies]
+    verbs: [get, create, patch]
+  - apiGroups: [traefik.io]
+    resources: [middlewares]
+    verbs: [get, list, create, patch, delete]
+  - apiGroups: [""]
+    resources: [pods]               # diagnóstico de réplicas
+    verbs: [get, list, watch]
+  - apiGroups: [""]
+    resources: [secrets]            # credenciales de las bases de datos
+    verbs: [get, create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $name }}-operator
+  labels: {{- include "paas.labels" (dict "root" . "component" "operator") | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $name }}-operator
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}-operator
+    namespace: {{ .Release.Namespace }}
+---
+# Los Jobs de BuildKit (y el token de git de cada uno) solo en el namespace de builds.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}-operator
+  namespace: {{ .Values.builds.namespace }}
+  labels: {{- include "paas.labels" (dict "root" . "component" "operator") | nindent 4 }}
+rules:
+  - apiGroups: [batch]
+    resources: [jobs]
+    verbs: [get, list, watch, create, delete]
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [create, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}-operator
+  namespace: {{ .Values.builds.namespace }}
+  labels: {{- include "paas.labels" (dict "root" . "component" "operator") | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}-operator
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}-operator
+    namespace: {{ .Release.Namespace }}
+{{- if and .Values.api.enabled .Values.platform.ingressMetrics }}
+---
+# Visitas de cada app (auto-apagado): solo leer métricas del Ingress por el proxy.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}-operator-metrics
+  namespace: {{ .Values.platform.ingressNamespace }}
+  labels: {{- include "paas.labels" (dict "root" . "component" "operator") | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: [services/proxy]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}-operator-metrics
+  namespace: {{ .Values.platform.ingressNamespace }}
+  labels: {{- include "paas.labels" (dict "root" . "component" "operator") | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}-operator-metrics
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}-operator
+    namespace: {{ .Release.Namespace }}
+{{- end }}
+{{- end }}
+{{- if .Values.api.enabled }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}-api
+  labels: {{- include "paas.labels" (dict "root" . "component" "api") | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $name }}-api
+  labels: {{- include "paas.labels" (dict "root" . "component" "api") | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: [namespaces]         # un namespace por proyecto
+    verbs: [get, create, delete]
+  - apiGroups: [""]
+    resources: [limitranges, resourcequotas]
+    verbs: [get, create, patch]
+  - apiGroups: [paas.dev]
+    resources: [apps, databases]
+    verbs: [get, list, watch, create, patch, delete]
+  - apiGroups: [paas.dev]
+    resources: [builds]
+    verbs: [get, list, watch, create]
+  - apiGroups: [""]
+    resources: [secrets]            # variables secretas de las apps, credenciales de bases
+    verbs: [get, create, patch, delete]
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list, watch]
+  - apiGroups: [""]
+    resources: [pods/log]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $name }}-api
+  labels: {{- include "paas.labels" (dict "root" . "component" "api") | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $name }}-api
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}-api
+    namespace: {{ .Release.Namespace }}
+{{- end }}
