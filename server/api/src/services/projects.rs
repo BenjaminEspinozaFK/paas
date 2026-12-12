@@ -3,10 +3,13 @@
 use serde::Deserialize;
 
 use crate::cluster::namespaces;
-use crate::domain::{OrgAccess, Project, Role, User, validate};
+
+use crate::domain::{
+    OrgAccess, Project, ProjectUsage, QuotaOverride, Role, UsageItem, User, validate,
+};
 use crate::error::{AppError, AppResult};
 use crate::repositories::projects;
-use crate::services::orgs;
+use crate::services::{expiration, orgs};
 use crate::state::AppState;
 
 /// Carga un proyecto verificando permisos sobre su organización.
@@ -57,6 +60,9 @@ pub async fn create(
     input: CreateProject,
 ) -> AppResult<Project> {
     let org = orgs::access(state, user, org_slug, Role::Admin).await?;
+    if expiration::is_past(None, org.expires_at) {
+        return Err(AppError::Expired);
+    }
     validate::slug("slug", &input.slug, 30)?;
     validate::display_name("name", &input.name)?;
     let namespace = namespaces::build(&org.slug, &input.slug);
@@ -73,8 +79,85 @@ pub async fn create(
                 "namespace {ns_name} already exists in the cluster"
             ))
         })?;
+    // Cuota y límites desde el primer momento.
+    let quota = project
+        .quota_override
+        .effective(&state.config.default_quota);
+    namespaces::apply_policies(&state.kube, &ns_name, &quota).await?;
     tx.commit().await?;
     Ok(project)
+}
+
+/// Uso de recursos del proyecto frente a su cuota.
+pub async fn usage(
+    state: &AppState,
+    user: &User,
+    org_slug: &str,
+    project_slug: &str,
+) -> AppResult<ProjectUsage> {
+    let (_, project) = access(state, user, org_slug, project_slug, Role::Viewer).await?;
+    let quota = project
+        .quota_override
+        .effective(&state.config.default_quota);
+    let status = namespaces::quota_status(&state.kube, &project.namespace)
+        .await?
+        .unwrap_or_default();
+    // El límite sale de la cuota guardada (la fuente de verdad): el `status.hard`
+    // de Kubernetes se actualiza un momento después de cambiarla.
+    let item = |key: &str, hard: String| UsageItem {
+        used: status
+            .used
+            .as_ref()
+            .and_then(|m| m.get(key))
+            .map_or_else(|| "0".to_string(), |q| q.0.clone()),
+        hard,
+    };
+    Ok(ProjectUsage {
+        cpu: item("limits.cpu", quota.cpu),
+        memory: item("limits.memory", quota.memory),
+        storage: item("requests.storage", quota.storage),
+        pods: item("pods", quota.pods.to_string()),
+        custom: project.quota_override != QuotaOverride::default(),
+    })
+}
+
+/// Cambia la cuota de un proyecto. Solo un administrador de la plataforma:
+/// las organizaciones no pueden subirse su propia cuota. `None` en un campo
+/// vuelve al valor por defecto.
+pub async fn set_quota(
+    state: &AppState,
+    user: &User,
+    org_slug: &str,
+    project_slug: &str,
+    input: QuotaOverride,
+) -> AppResult<ProjectUsage> {
+    if !user.is_admin {
+        return Err(AppError::Forbidden);
+    }
+    let (_, project) = access(state, user, org_slug, project_slug, Role::Owner).await?;
+    validate::quota(&input)?;
+    projects::set_quota(&state.db, project.id, &input).await?;
+    let quota = input.effective(&state.config.default_quota);
+    namespaces::apply_policies(&state.kube, &project.namespace, &quota).await?;
+    usage(state, user, org_slug, project_slug).await
+}
+
+/// Aplica cuota y límites a todos los proyectos (al arrancar): así los
+/// proyectos creados antes de existir las cuotas también las reciben.
+pub async fn apply_all_policies(state: &AppState) -> AppResult<usize> {
+    let mut applied = 0;
+    for project in projects::list_all(&state.db).await? {
+        let quota = project
+            .quota_override
+            .effective(&state.config.default_quota);
+        match namespaces::apply_policies(&state.kube, &project.namespace, &quota).await {
+            Ok(()) => applied += 1,
+            Err(e) => {
+                tracing::warn!(namespace = %project.namespace, error = %e, "no se pudo aplicar la cuota")
+            }
+        }
+    }
+    Ok(applied)
 }
 
 /// Borra el proyecto y su namespace (con todas sus Apps).

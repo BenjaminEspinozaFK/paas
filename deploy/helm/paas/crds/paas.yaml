@@ -41,6 +41,11 @@ spec:
               El usuario describe lo que quiere (imagen, puerto, réplicas…) y el operator
               se encarga de crear y mantener el Deployment, el Service y el Ingress.
             properties:
+              autoSleep:
+                description: |-
+                  Apagarse sola si no recibe visitas por un rato, y despertar con la
+                  siguiente visita (ver el operator, módulo `sleep`).
+                type: boolean
               database:
                 description: |-
                   Base de datos del proyecto a la que se conecta. La App recibe
@@ -165,6 +170,7 @@ spec:
                 - Unschedulable
                 - DeployTimeout
                 - BuildFailed
+                - QuotaExceeded
                 nullable: true
                 type: string
               latestBuild:
@@ -205,6 +211,8 @@ spec:
                 - Stopped
                 - Failed
                 - Building
+                - Suspended
+                - Sleeping
                 nullable: true
                 type: string
               readyReplicas:
@@ -300,6 +308,7 @@ spec:
                 - Unschedulable
                 - DeployTimeout
                 - BuildFailed
+                - QuotaExceeded
                 nullable: true
                 type: string
               message:
@@ -315,6 +324,7 @@ spec:
                 - Provisioning
                 - Ready
                 - Failed
+                - Suspended
                 nullable: true
                 type: string
               port:

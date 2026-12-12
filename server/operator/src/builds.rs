@@ -71,6 +71,13 @@ fn random_suffix() -> String {
 /// reconciliación: se registran y se reintenta en la siguiente revisión.
 pub async fn ensure_source_builds(ctx: &Context, app: &App, builds: &[Build]) -> Option<Build> {
     let source = app.spec.source.as_ref()?;
+    // Un proyecto vencido no construye: gastaría CPU para una App apagada.
+    if app
+        .annotations()
+        .contains_key(paas_core::SUSPENDED_ANNOTATION)
+    {
+        return None;
+    }
     let first = builds.is_empty();
     let poll = source.auto_deploy && ctx.config.git_poll_seconds > 0;
     if !first && !poll {

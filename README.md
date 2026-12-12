@@ -4,7 +4,7 @@ Plataforma de despliegue (PaaS) **multi-tenant y simple** sobre Kubernetes, escr
 
 > Conecta tu repositorio (o una imagen) y la plataforma se encarga del resto: build, red, dominio, base de datos, reinicios y estado. Cada `git push` se despliega solo.
 
-> **Estado:** Fases 0–3 completas. Deploy desde Git con builds en el cluster, bases de datos administradas, rutas, diagnóstico, invitaciones por link y login con OIDC.
+> **Estado:** Fases 0–4 completas. Deploy desde Git con builds en el cluster, bases de datos administradas, rutas, diagnóstico, invitaciones por link, login con OIDC, cuotas, expiración, auto-apagado y Helm chart.
 
 ## Cómo funciona
 
@@ -29,6 +29,9 @@ Plataforma de despliegue (PaaS) **multi-tenant y simple** sobre Kubernetes, escr
 - **Rutas**: una App puede enviar parte de su dominio a otra (`/api` → `server`), opcionalmente quitando el prefijo (Middleware de Traefik). Así el frontend llama a `/api` sin fijar la URL del backend.
 - **Build**: construye la imagen de una App desde Git (ver [Deploy desde Git](#deploy-desde-git)).
 - **App**: recurso propio de Kubernetes. El operator crea y mantiene su Deployment, Service e Ingress; si alguien los edita a mano, los repara. También **diagnostica** sus réplicas ([`diagnose.rs`](server/operator/src/diagnose.rs)) y publica el problema en `status.issue`.
+- **Cuotas**: cada proyecto tiene un `ResourceQuota` (CPU, memoria, disco y réplicas) y un `LimitRange` que da límites por defecto a cada contenedor. El panel muestra el uso con barras; un admin de la plataforma puede ajustar la cuota de un proyecto. Si una app no cabe, el diagnóstico lo dice (`QuotaExceeded`).
+- **Expiración**: una organización o un proyecto pueden tener **fecha de término** (p. ej. el fin de un semestre). Al vencer, sus apps y bases se **suspenden** (0 réplicas) **sin borrar nada**; el proyecto se puede ver y eliminar, pero no modificar. Si se extiende la fecha, todo vuelve a encenderse solo.
+- **Auto-apagado**: una app con *dormir sin visitas* se apaga tras `PAAS_AUTO_SLEEP_MINUTES` sin tráfico y **despierta con la primera visita** (ver [Auto-apagado](#auto-apagado)).
 
 ### Roles (por organización)
 
@@ -59,6 +62,32 @@ Para trabajar en la UI con recarga en caliente: `make client-dev` (en http://loc
 
 Ejecuta `make` para ver todos los comandos. Antes de subir cambios: `make lint test audit`.
 
+## Instalación con Helm
+
+Toda la plataforma (API con el panel, operator, Postgres, registry y namespace de builds) se instala con el chart [`deploy/helm/paas`](deploy/helm/paas). Una sola imagen ([`Dockerfile`](Dockerfile)) trae ambos binarios y la UI; corre sin root, con sistema de archivos de solo lectura y sin shell (distroless).
+
+**En el cluster kind local** (en vez de `make operator` + `make api`):
+
+```bash
+make deploy     # construye la imagen, la carga en kind e instala el chart → http://paas.localhost:8080
+```
+
+Para volver a desarrollar con `make operator` + `make api`, ejecuta `make registry`: deja solo el registry y los builds en el cluster (nunca dos operators a la vez). Cada modo usa su propio Postgres (el del chart y el de `make db`).
+
+**En un cluster real** (Traefik como Ingress, con `providers.kubernetesIngress.allowExternalNameServices=true` y `metrics.prometheus.service.enabled=true` para el auto-apagado):
+
+```bash
+helm install paas deploy/helm/paas -n paas-system --create-namespace \
+  --set platform.baseDomain=apps.ejemplo.com \
+  --set api.ingress.enabled=true --set api.ingress.host=panel.ejemplo.com
+```
+
+Lo configurable está en [`values.yaml`](deploy/helm/paas/values.yaml): dominio, Ingress del panel, Postgres propio o externo (`database.existingSecret`), registry propio o externo (`registry.host`), GitHub App y cualquier variable de la [tabla de configuración](#configuración) en `api.env` / `operator.env`. Los secretos (cliente OIDC, webhook) van en un Secret aparte (`api.envFromSecret`).
+
+**Permisos mínimos** ([`rbac.yaml`](deploy/helm/paas/templates/rbac.yaml)): la API y el operator tienen cada uno su ServiceAccount con solo los verbos que usan. Ninguno puede **listar** Secrets (solo leer los que conoce por nombre); los Jobs de build solo se crean en el namespace de builds, y las métricas del Ingress solo se leen en el suyo.
+
+**Registry interno**: los nodos descargan las imágenes construidas de `<release>-registry.<namespace>.svc.cluster.local:5000`, un nombre que el runtime de contenedores del nodo no resuelve solo. En kind, `make registry`/`make deploy` le fijan una IP (`registry.clusterIP`) y configuran el containerd del nodo. En producción conviene un registry externo con TLS (`registry.enabled=false`, `registry.host=…`).
+
 ## Deploy desde Git
 
 Una App puede usar una **imagen fija** o un **repositorio Git** (`spec.source`: repo, rama, carpeta y Dockerfile).
@@ -73,7 +102,22 @@ commit nuevo en la rama ──► Build (CRD) ──► Job de BuildKit (paas-bu
   - **Botón "Desplegar ahora"** en la UI.
 - **Cómo se construye**: BuildKit sin root, en un namespace propio (`paas-builds`), clona el commit exacto y publica en el registry con una etiqueta única por build. Si el build falla, la App **sigue corriendo con la imagen anterior**. Se conservan los últimos 10 builds por App, con sus logs (los logs viven 6 h).
 - **Repos privados**: con una **GitHub App**. Créala en *GitHub → Settings → Developer settings → GitHub Apps* con permiso **Contents: Read-only**, el evento **Push** y el webhook apuntando a `https://<tu-panel>/api/v1/webhooks/github`. Instálala en tus repos y configura `PAAS_GITHUB_APP_ID`, `PAAS_GITHUB_PRIVATE_KEY_PATH` y `PAAS_GITHUB_WEBHOOK_SECRET`. paas pide tokens de 1 hora y BuildKit los recibe como *secreto de build* (nunca quedan en el Job ni en la imagen).
-- **Registry interno**: `make registry` lo despliega en `paas-system` y configura el containerd del nodo kind para descargar de él. En producción, apunta `PAAS_REGISTRY` a tu registry (Harbor, ghcr…).
+- **Registry interno**: `make registry` lo instala (con el chart, sin API ni operator) en `paas-system` y configura el containerd del nodo kind para descargar de él. En producción, apunta `PAAS_REGISTRY` a tu registry (Harbor, ghcr…).
+
+## Auto-apagado
+
+Para apps que se usan de vez en cuando (proyectos de curso, demos): no gastan recursos mientras nadie las visita.
+
+```
+sin visitas por N minutos ──► operator anota paas.dev/sleeping ──► Deployment a 0 réplicas
+                                                                  Ingress ──► despertador (API)
+visita ──► despertador quita la anotación y muestra "Despertando…" ──► réplicas listas ──► Ingress ──► app
+```
+
+- **Visitas**: el operator lee cada minuto `traefik_service_requests_total` de las métricas de Traefik (por el proxy de la API de Kubernetes).
+- **Despertar**: mientras una app con auto-apagado no tiene réplicas listas, su Ingress apunta a un Service `ExternalName` (`paas-waker`) que lleva al puerto 8091 de la API. Esa página la despierta (junto con las apps a las que envía sus rutas) y se recarga sola hasta que responde. También hay un botón **Despertar** en el panel.
+- Solo despiertan las visitas por su URL pública: una llamada interna (de otra app del proyecto) no la despierta.
+- Necesita que la API corra **dentro del cluster** (`make deploy` o el chart); con `make api` en local está desactivado.
 
 ## Login con OIDC e invitaciones
 
@@ -101,6 +145,9 @@ Este proyecto **nunca usa tu `~/.kube/config` por accidente**:
 - **Sesiones**: cookie `HttpOnly` y `SameSite=Lax`, sin `Domain` (las apps en subdominios no la reciben). Solo se guarda el SHA-256 del token. Las contraseñas usan argon2id. El login tarda lo mismo exista o no el correo, así no se puede averiguar qué cuentas existen.
 - **Pod Security `baseline`** en cada namespace (sin contenedores privilegiados ni acceso al host).
 - **SQL siempre parametrizado** y nombres validados antes de llegar a Kubernetes.
+- **Límite de intentos**: login (20 por IP cada 10 min y 10 fallidos por correo cada 15 min), registro con invitación y configuración inicial responden `429` con `Retry-After`. Detrás de un proxy (`PAAS_TRUST_PROXY=true`, automático con el Ingress del chart) se usa la IP que agrega el proxy, no la que escribe el cliente.
+- **Cuotas por proyecto**: una app no puede acaparar los recursos del cluster, y todo contenedor tiene límites (el `LimitRange` los pone si la app no los define).
+- **Instalación con permisos mínimos** (RBAC del chart) y contenedores de la plataforma sin root y de solo lectura.
 - **Webhooks** verificados con HMAC-SHA256 en tiempo constante; sin secreto configurado, el endpoint no existe.
 - **Repos Git solo de hosts permitidos** (`PAAS_GIT_ALLOWED_HOSTS`): la plataforma hace peticiones a la URL del repo, y limitar los hosts evita usarla para sondear servicios internos del cluster (SSRF). Las URLs con credenciales se rechazan.
 - **Builds aislados** del proyecto: corren en `paas-builds` (que no acepta conexiones entrantes), con BuildKit sin root, máximo 30 minutos. Los tokens de GitHub viajan como secreto de build.
@@ -109,15 +156,15 @@ Este proyecto **nunca usa tu `~/.kube/config` por accidente**:
 
 **Pendiente antes de producción:**
 
-- Límite de intentos de login (rate limiting) para frenar ataques de fuerza bruta.
 - La configuración inicial (`/auth/setup`) la puede hacer quien llegue primero a una instalación nueva: hay que completarla apenas se instale (o protegerla con un token).
-- Cuotas de CPU y memoria por proyecto (`ResourceQuota`/`LimitRange`): hoy una app podría consumir los recursos del nodo.
 - Servir el panel en un dominio distinto al de las apps (p. ej. `panel.ejemplo.com` vs `*.apps-ejemplo.com`), con HTTPS y `PAAS_SECURE_COOKIES=true`.
 - Cifrado de Secrets en reposo en etcd (configuración del cluster, no de paas).
 - **Registry sin autenticación**: cualquier pod del cluster puede descargar las imágenes de cualquier proyecto. Si una imagen tuviera secretos dentro, otro proyecto podría leerlos. Falta autenticación por proyecto (p. ej. Harbor con un robot por proyecto).
 - **Builds compartidos**: los builds de todos los proyectos corren en el mismo namespace y BuildKit necesita seccomp/AppArmor sin confinar. Conviene nodos dedicados a builds o microVMs (Kata/Firecracker) para aislarlos mejor.
 - Limpieza de imágenes viejas en el registry (garbage collection).
 - Migrar TLS de `ring` a `aws-lc-rs` (intercambio de claves post-cuántico).
+- El límite de intentos vive en memoria de cada réplica de la API: con varias réplicas, el límite efectivo se multiplica.
+- La API necesita borrar namespaces (al borrar un proyecto) y leer Secrets por nombre en todo el cluster; el código solo lo hace en los namespaces de sus proyectos, pero el permiso es de cluster porque cada proyecto es un namespace nuevo.
 
 ## API
 
@@ -135,6 +182,10 @@ Todas las rutas van bajo `/api/v1`. Los errores siguen el formato `{ "error": "<
 | `GET …/projects/{p}/events` | **SSE**: estado en vivo de las apps y bases de datos |
 | `GET …/apps/{app}/logs` | **SSE**: logs en vivo de todas las réplicas; se suman solas las réplicas nuevas y muestra el último intento de un contenedor caído |
 | `POST …/apps/{app}/restart` | Reinicia las réplicas una a una |
+| `POST …/apps/{app}/wake` | Despierta una app dormida |
+| `GET …/projects/{p}/usage` | Uso de recursos frente a la cuota |
+| `PUT …/projects/{p}/quota` | Cuota a medida (admin de plataforma; `null` = la de la plataforma) |
+| `PUT /orgs/{org}/expiration` · `PUT …/projects/{p}/expiration` | Fecha de término (`{ "expiresAt": RFC 3339 \| null }`; owner / admin) |
 | `GET`/`POST …/projects/{p}/databases` · `DELETE …/databases/{db}` | Bases de datos (no se puede borrar una con apps conectadas) |
 | `GET …/databases/{db}/credentials` | Credenciales (rol `developer` o superior) |
 | `GET …/apps/{app}/builds` · `POST …/apps/{app}/deploy` | Historial de builds y "Desplegar ahora" |
@@ -159,7 +210,7 @@ Todas las rutas van bajo `/api/v1`. Los errores siguen el formato `{ "error": "<
 | `PAAS_INGRESS_CONTROLLER` | `traefik` | Con `traefik`, las rutas pueden quitar el prefijo; con otro controlador se publican sin quitarlo (operator) |
 | `PAAS_INGRESS_NAMESPACE` | `traefik` | Namespace del controlador de ingress, el único autorizado a entrar a los proyectos (operator) |
 | `PAAS_ALLOW_REMOTE_CLUSTER` | `false` | Permite conectarse a un cluster no local |
-| `PAAS_REGISTRY` | `registry.paas-system.svc.cluster.local:5000` | Registry de las imágenes construidas (API y operator) |
+| `PAAS_REGISTRY` | `paas-registry.paas-system.svc.cluster.local:5000` | Registry de las imágenes construidas (API y operator) |
 | `PAAS_REGISTRY_INSECURE` | `true` | El registry habla HTTP (solo desarrollo) (operator) |
 | `PAAS_BUILDS_NAMESPACE` | `paas-builds` | Namespace de los Jobs de build |
 | `PAAS_BUILDKIT_IMAGE` | `moby/buildkit:v0.35.1-rootless` | Imagen de BuildKit (operator) |
@@ -171,6 +222,12 @@ Todas las rutas van bajo `/api/v1`. Los errores siguen el formato `{ "error": "<
 | `PAAS_OIDC_REDIRECT_URL` | `http://127.0.0.1:8090/api/v1/auth/oidc/callback` | URL de vuelta registrada en el proveedor |
 | `PAAS_OIDC_NAME` | `SSO` | Texto del botón ("Entrar con …") |
 | `PAAS_OIDC_ALLOWED_DOMAINS` | — | Dominios de correo que pueden crear cuenta con OIDC sin invitación |
+| `PAAS_PROJECT_CPU` / `_MEMORY` / `_STORAGE` / `_PODS` | `4` / `4Gi` / `10Gi` / `20` | Cuota por defecto de cada proyecto (API) |
+| `PAAS_TRUST_PROXY` | `false` | Tomar la IP del cliente de `X-Forwarded-For` (solo detrás de un proxy propio) (API) |
+| `PAAS_WAKER_ADDR` | `127.0.0.1:8091` | Dirección del despertador de apps dormidas (API) |
+| `PAAS_WAKER` | — | `host:puerto` del despertador visto desde el Ingress; sin él no hay auto-apagado (operator) |
+| `PAAS_INGRESS_METRICS` | `traefik-metrics:9100` | Service de métricas del Ingress, en `PAAS_INGRESS_NAMESPACE` (operator) |
+| `PAAS_AUTO_SLEEP_MINUTES` | `30` | Minutos sin visitas antes de dormir una app (operator) |
 
 ## Estructura
 
@@ -181,7 +238,7 @@ paas/
 │   │                           git (ramas por HTTPS) y github (tokens de la GitHub App)
 │   ├── operator/               paas-operator: controlador de Kubernetes
 │   │   └── src/                controller · resources (App) · database · builds · builder (Job de
-│   │                           BuildKit) · diagnose · status
+│   │                           BuildKit) · diagnose · status · sleep (auto-apagado)
 │   └── api/                    paas-api: API HTTP + sirve el client
 │       ├── migrations/         esquema de Postgres (sqlx)
 │       └── src/
@@ -189,7 +246,8 @@ paas/
 │           ├── routes.rs       mapa de URLs
 │           ├── http/           handlers: petición → servicio → respuesta (+ SSE)
 │           ├── services/       casos de uso: reglas de negocio y permisos
-│           │                   (apps, builds + webhook, databases, invites, oidc…)
+│           │                   (apps, builds + webhook, databases, invites, oidc, expiration,
+│           │                   waker…)
 │           ├── repositories/   SQL (Postgres)
 │           ├── cluster/        Kubernetes (namespaces, Apps, watch, logs)
 │           ├── domain/         modelos, roles y validaciones
@@ -203,8 +261,11 @@ paas/
 │       │   ├── utils/          slugify, .env, colores
 │       │   └── components/     StatusBadge, Modal, EnvEditor…
 │       └── routes/             login · invite · orgs · proyectos · apps · admin/users
-├── deploy/                     CRDs generados, kind + Traefik, system/ (registry y namespace de
-│                               builds), dev/ (Postgres y Dex de desarrollo)
+├── deploy/
+│   ├── helm/paas/              chart de instalación (CRDs generados en crds/)
+│   ├── kind/                   cluster local, Traefik y valores del chart para kind
+│   └── dev/                    Postgres y Dex de desarrollo
+├── Dockerfile                  imagen de la plataforma (API + UI + operator)
 ├── examples/                   Apps de ejemplo en YAML
 └── Makefile                    punto de entrada para todo
 ```
@@ -242,4 +303,9 @@ Para agregar una funcionalidad nueva: modelo en `domain` → acceso a datos en `
   - [x] **A. Deploy desde Git**: registry interno, builds con BuildKit en el cluster, "Desplegar ahora", logs de build, autodeploy por webhook o revisión periódica, repos privados con GitHub App
   - [x] **B. Invitaciones por link** con rol, vencimiento y usos
   - [x] **C. Login con OIDC** (PKCE, verificación del id_token, dominios permitidos)
-- [ ] **Fase 4**: cuotas por proyecto, límite de intentos de login, expiración de proyectos, auto-apagado, Helm chart de instalación
+- [x] **Fase 4**
+  - [x] **A. Cuotas** por proyecto con uso visible y ajuste por admin
+  - [x] **B. Límite de intentos** en login, registro y configuración inicial
+  - [x] **C. Expiración** de organizaciones y proyectos (suspender sin borrar)
+  - [x] **D. Auto-apagado** sin visitas y despertar con la primera
+  - [x] **E. Helm chart** con imagen única y RBAC mínimo

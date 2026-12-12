@@ -7,9 +7,9 @@ use axum::Json;
 use axum::extract::State;
 use axum_extra::extract::cookie::{Cookie, CookieJar, SameSite};
 
-use super::extract::SESSION_COOKIE;
+use super::extract::{ClientIp, SESSION_COOKIE};
 use crate::domain::{AuthStatus, User};
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
 use crate::services::auth::{self, LoginInput, Session, SetupInput};
 use crate::state::AppState;
 
@@ -44,20 +44,48 @@ pub async fn status(
 
 pub async fn setup(
     State(state): State<AppState>,
+    ClientIp(ip): ClientIp,
     jar: CookieJar,
     Json(input): Json<SetupInput>,
 ) -> AppResult<(CookieJar, Json<User>)> {
+    state
+        .limits
+        .signup_ip
+        .hit(&ip)
+        .map_err(AppError::TooManyRequests)?;
     let session = auth::setup(&state, input).await?;
     Ok(with_cookie(&state, jar, session))
 }
 
+/// Login con límite de intentos: por IP (todos los intentos) y por correo
+/// (solo los fallidos, para que nadie pruebe contraseñas de una cuenta desde
+/// muchas IPs). Un login correcto borra los fallos de ese correo.
 pub async fn login(
     State(state): State<AppState>,
+    ClientIp(ip): ClientIp,
     jar: CookieJar,
     Json(input): Json<LoginInput>,
 ) -> AppResult<(CookieJar, Json<User>)> {
-    let session = auth::login(&state, input).await?;
-    Ok(with_cookie(&state, jar, session))
+    let email_key = input.email.trim().to_lowercase();
+    state
+        .limits
+        .login_ip
+        .hit(&ip)
+        .map_err(AppError::TooManyRequests)?;
+    if let Some(wait) = state.limits.login_email.blocked(&email_key) {
+        return Err(AppError::TooManyRequests(wait));
+    }
+    match auth::login(&state, input).await {
+        Ok(session) => {
+            state.limits.login_email.reset(&email_key);
+            Ok(with_cookie(&state, jar, session))
+        }
+        Err(AppError::InvalidCredentials) => {
+            state.limits.login_email.record(&email_key);
+            Err(AppError::InvalidCredentials)
+        }
+        Err(e) => Err(e),
+    }
 }
 
 pub async fn logout(State(state): State<AppState>, jar: CookieJar) -> AppResult<CookieJar> {

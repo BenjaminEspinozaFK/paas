@@ -1,0 +1,17 @@
+# Valores para el cluster kind local (`make registry` y `make deploy`).
+image:
+  repository: paas
+  pullPolicy: Never   # la imagen se carga con `kind load`
+platform:
+  baseDomain: localhost
+  urlScheme: http
+  publicPort: "8080"  # Traefik está en localhost:8080 (ver cluster.yaml)
+api:
+  ingress:
+    enabled: true
+    host: paas.localhost
+registry:
+  clusterIP: 10.96.0.50  # fija: el containerd del nodo la usa (ver `make registry`)
+  storage: 10Gi
+postgres:
+  storage: 1Gi

@@ -22,6 +22,12 @@ pub enum AppError {
     },
     #[error("{0}")]
     BadRequest(String),
+    /// El proyecto (o su organización) venció: no se puede cambiar ni encender.
+    #[error("this project has expired")]
+    Expired,
+    /// Demasiados intentos: hay que esperar estos segundos.
+    #[error("too many attempts, try again in {0} seconds")]
+    TooManyRequests(u64),
     #[error("internal error")]
     Internal(#[from] anyhow::Error),
 }

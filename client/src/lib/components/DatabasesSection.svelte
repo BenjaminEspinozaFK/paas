@@ -14,20 +14,24 @@
 		base,
 		databases,
 		apps,
-		canEdit
+		canEdit,
+		canCreate = canEdit
 	}: {
 		/** Ruta de la API del proyecto. */
 		base: string;
 		databases: DatabaseView[];
 		apps: AppView[];
 		canEdit: boolean;
+		/** Falso en un proyecto vencido: se ven y borran, pero no se crean. */
+		canCreate?: boolean;
 	} = $props();
 
 	const phaseStyle: Record<DatabasePhase, string> = {
 		Ready: 'bg-emerald-50 text-emerald-700 ring-emerald-600/20',
 		Provisioning: 'bg-amber-50 text-amber-700 ring-amber-600/20',
 		Pending: 'bg-sky-50 text-sky-700 ring-sky-600/20',
-		Failed: 'bg-red-50 text-red-700 ring-red-600/20'
+		Failed: 'bg-red-50 text-red-700 ring-red-600/20',
+		Suspended: 'bg-orange-50 text-orange-700 ring-orange-600/20'
 	};
 	const usedBy = (db: string) => apps.filter((a) => a.database === db).map((a) => a.name);
 
@@ -118,7 +122,7 @@
 <section class="mt-10">
 	<div class="mb-3 flex items-center justify-between">
 		<h2 class="text-lg font-semibold tracking-tight">{t('db.title')}</h2>
-		{#if canEdit && databases.length > 0}
+		{#if canCreate && databases.length > 0}
 			<button class="btn-secondary" onclick={openCreate}>+ {t('db.new')}</button>
 		{/if}
 	</div>
@@ -136,7 +140,7 @@
 					<div class="text-xs text-zinc-500">{t('db.emptyHint')}</div>
 				</div>
 			</div>
-			{#if canEdit}<button class="btn-secondary" onclick={openCreate}>+ {t('db.new')}</button>{/if}
+			{#if canCreate}<button class="btn-secondary" onclick={openCreate}>+ {t('db.new')}</button>{/if}
 		</div>
 	{:else}
 		<div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">

@@ -2,8 +2,9 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 
-use crate::domain::{Project, User};
+use crate::domain::{Project, ProjectUsage, QuotaOverride, User};
 use crate::error::AppResult;
+use crate::services::expiration::{self, SetExpiration};
 use crate::services::projects::{self, CreateProject};
 use crate::state::AppState;
 
@@ -40,4 +41,34 @@ pub async fn delete(
 ) -> AppResult<StatusCode> {
     projects::delete(&state, &user, &org, &project).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn usage(
+    State(state): State<AppState>,
+    user: User,
+    Path((org, project)): Path<(String, String)>,
+) -> AppResult<Json<ProjectUsage>> {
+    Ok(Json(projects::usage(&state, &user, &org, &project).await?))
+}
+
+pub async fn set_quota(
+    State(state): State<AppState>,
+    user: User,
+    Path((org, project)): Path<(String, String)>,
+    Json(input): Json<QuotaOverride>,
+) -> AppResult<Json<ProjectUsage>> {
+    Ok(Json(
+        projects::set_quota(&state, &user, &org, &project, input).await?,
+    ))
+}
+
+pub async fn set_expiration(
+    State(state): State<AppState>,
+    user: User,
+    Path((org, project)): Path<(String, String)>,
+    Json(input): Json<SetExpiration>,
+) -> AppResult<Json<Project>> {
+    Ok(Json(
+        expiration::set_project(&state, &user, &org, &project, input).await?,
+    ))
 }

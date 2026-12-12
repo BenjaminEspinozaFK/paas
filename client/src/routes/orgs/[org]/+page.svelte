@@ -3,12 +3,13 @@
 	import { page } from '$app/state';
 	import { api } from '#lib/api/client.ts';
 	import EmptyState from '#lib/components/EmptyState.svelte';
+	import Expiry from '#lib/components/Expiry.svelte';
 	import InvitesPanel from '#lib/components/InvitesPanel.svelte';
 	import Modal from '#lib/components/Modal.svelte';
 	import { gradientFor, slugify } from '#lib/utils/format.ts';
 	import { i18n, t } from '#lib/i18n/index.svelte.ts';
 	import { session } from '#lib/stores/session.svelte.ts';
-	import { can, ROLES, type Member, type Org, type Project, type Role } from '#lib/api/types.ts';
+	import { can, effectiveExpiry, ROLES, type Member, type Org, type Project, type Role } from '#lib/api/types.ts';
 
 	const slug = $derived(page.params.org as string);
 
@@ -36,6 +37,17 @@
 	});
 
 	const isAdmin = $derived(can(org?.role, 'admin'));
+	const isOwner = $derived(can(org?.role, 'owner'));
+	const isPast = (at: string | null) => !!at && Date.parse(at) <= Date.now();
+	/** En una organización vencida no se crean proyectos nuevos. */
+	const canCreate = $derived(isAdmin && !isPast(org?.expiresAt ?? null));
+
+	// ---- Fecha de término (solo owners: define la vida de toda la organización) ----
+	let expiry = $state<Expiry | null>(null);
+
+	async function saveExpiry(expiresAt: string | null) {
+		org = await api.put<Org>(`/orgs/${slug}/expiration`, { expiresAt });
+	}
 
 	// ---- Nuevo proyecto ----
 	let creating = $state(false);
@@ -125,10 +137,12 @@
 				<span class="font-mono">{org.slug}</span> · {t(`roles.${org.role}` as const)}
 			</p>
 		</div>
-		{#if isAdmin && tab === 'projects' && projects.length > 0}
+		{#if canCreate && tab === 'projects' && projects.length > 0}
 			<button class="btn-primary" onclick={openCreate}>+ {t('org.newProject')}</button>
 		{/if}
 	</div>
+
+	<Expiry bind:this={expiry} kind="org" own={org.expiresAt} canEdit={isOwner} save={saveExpiry} />
 
 	<div class="mb-6 flex gap-6 border-b border-zinc-200 text-sm">
 		{#each [['projects', t('org.projects'), projects.length], ['members', t('org.members'), members.length]] as const as [key, label, count] (key)}
@@ -152,7 +166,7 @@
 					</svg>
 				{/snippet}
 				{#snippet action()}
-					{#if isAdmin}<button class="btn-primary" onclick={openCreate}>+ {t('org.newProject')}</button>{/if}
+					{#if canCreate}<button class="btn-primary" onclick={openCreate}>+ {t('org.newProject')}</button>{/if}
 				{/snippet}
 			</EmptyState>
 		{:else}
@@ -164,6 +178,9 @@
 								<path stroke-linecap="round" stroke-linejoin="round" d="m21 7.5-9-5.25L3 7.5m18 0-9 5.25m9-5.25v9l-9 5.25M3 7.5l9 5.25M3 7.5v9l9 5.25m0-9v9" />
 							</svg>
 							<span class="truncate font-semibold group-hover:text-brand-700">{project.name}</span>
+							{#if isPast(effectiveExpiry(project.expiresAt, org.expiresAt))}
+								<span class="ml-auto rounded-full bg-orange-50 px-2 py-0.5 text-xs font-medium text-orange-700 ring-1 ring-orange-600/20 ring-inset">{t('expiry.badge')}</span>
+							{/if}
 						</div>
 						<div class="mt-4 space-y-1 text-xs text-zinc-500">
 							<div class="truncate font-mono">{t('org.namespace', { ns: project.namespace })}</div>

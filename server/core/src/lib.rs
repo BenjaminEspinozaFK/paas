@@ -33,6 +33,26 @@ pub const INSTANCE_LABEL: &str = "app.kubernetes.io/instance";
 /// Distingue los recursos de una base de datos de los de una App.
 pub const COMPONENT_LABEL: &str = "app.kubernetes.io/component";
 
+/// Anotación de una App o Database apagada por la plataforma porque su proyecto
+/// u organización venció (valor: el motivo). Al quitarla vuelve a encenderse.
+pub const SUSPENDED_ANNOTATION: &str = "paas.dev/suspended";
+/// Anotación de una App dormida por falta de visitas (valor: desde cuándo).
+pub const SLEEPING_ANNOTATION: &str = "paas.dev/sleeping";
+
+/// Réplicas que realmente deben correr: 0 si la App está suspendida o dormida,
+/// sin cambiar las que pidió el usuario (`spec.replicas`).
+pub fn effective_replicas(app: &App) -> i32 {
+    use kube::ResourceExt;
+    let annotations = app.annotations();
+    if annotations.contains_key(SUSPENDED_ANNOTATION)
+        || annotations.contains_key(SLEEPING_ANNOTATION)
+    {
+        0
+    } else {
+        app.spec.replicas
+    }
+}
+
 /// Secret donde la API guarda los valores de las variables secretas de una App.
 pub fn app_env_secret_name(app: &str) -> String {
     format!("{app}-env")
@@ -96,6 +116,11 @@ pub struct AppSpec {
     /// (por ejemplo `/api` → `server`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub routes: Vec<Route>,
+
+    /// Apagarse sola si no recibe visitas por un rato, y despertar con la
+    /// siguiente visita (ver el operator, módulo `sleep`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub auto_sleep: bool,
 
     /// Momento del último reinicio pedido (RFC 3339). Cambiarlo reinicia todas
     /// las réplicas de forma escalonada, sin cortar el servicio.
@@ -230,6 +255,10 @@ pub enum AppPhase {
     Failed,
     /// Construyendo la primera imagen desde Git (todavía no hay nada que correr).
     Building,
+    /// Apagada por la plataforma: el proyecto o la organización venció.
+    Suspended,
+    /// Dormida por falta de visitas: despierta con la siguiente.
+    Sleeping,
 }
 
 /// Problemas que el operator sabe reconocer en las réplicas de una App.
@@ -252,6 +281,8 @@ pub enum AppIssue {
     DeployTimeout,
     /// El build desde Git falló y no hay ninguna imagen anterior que correr.
     BuildFailed,
+    /// El proyecto llegó a su cuota (CPU, memoria o pods): no caben más réplicas.
+    QuotaExceeded,
 }
 
 /// Etiquetas que identifican los recursos que pertenecen a una App.

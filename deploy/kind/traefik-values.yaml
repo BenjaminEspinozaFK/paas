@@ -10,3 +10,12 @@ ports:
 ingressClass:
   enabled: true
   isDefaultClass: true
+providers:
+  kubernetesIngress:
+    # Las apps dormidas apuntan su Ingress al "despertador" de la API (ExternalName).
+    allowExternalNameServices: true
+metrics:
+  prometheus:
+    # El operator lee las visitas de cada app para el auto-apagado.
+    service:
+      enabled: true

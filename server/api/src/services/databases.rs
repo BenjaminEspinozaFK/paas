@@ -50,6 +50,7 @@ pub async fn create(
     input: CreateDatabase,
 ) -> AppResult<DatabaseView> {
     let t = target(state, user, org, project, Role::Developer).await?;
+    t.ensure_active()?;
     validate::slug("name", &input.name, 40)?;
     let version = input
         .version

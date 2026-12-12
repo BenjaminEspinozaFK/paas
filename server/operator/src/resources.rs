@@ -15,7 +15,7 @@ use k8s_openapi::api::networking::v1::{
 };
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::{LabelSelector, ObjectMeta, OwnerReference};
 use k8s_openapi::apimachinery::pkg::util::intstr::IntOrString;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use kube::api::{ApiResource, DynamicObject};
 use paas_core::{
@@ -24,7 +24,7 @@ use paas_core::{
 };
 use serde_json::json;
 
-use crate::config::Config;
+use crate::config::{Config, SleepConfig};
 
 /// Nombre del puerto, compartido por el contenedor, el Service y el Ingress.
 const PORT_NAME: &str = "http";
@@ -120,7 +120,7 @@ pub fn deployment(app: &App, name: &str, namespace: &str, owner: &OwnerReference
     Deployment {
         metadata: metadata(name, namespace, owner),
         spec: Some(DeploymentSpec {
-            replicas: Some(app.spec.replicas),
+            replicas: Some(paas_core::effective_replicas(app)),
             selector: LabelSelector {
                 match_labels: Some(labels.clone()),
                 ..Default::default()
@@ -229,6 +229,38 @@ pub struct Routing {
 /// Quitar el prefijo no es parte del estándar Ingress: se hace con un
 /// Middleware de Traefik. Con otro controlador, esas rutas se publican sin
 /// quitar el prefijo.
+/// Service (ExternalName) del "despertador" de la API, uno por proyecto: el
+/// Ingress de una app dormida apunta aquí en vez de a la app.
+pub const WAKER_SERVICE: &str = "paas-waker";
+
+pub fn waker_service(namespace: &str, sleep: &SleepConfig) -> Service {
+    Service {
+        metadata: ObjectMeta {
+            name: Some(WAKER_SERVICE.to_string()),
+            namespace: Some(namespace.to_string()),
+            labels: Some(BTreeMap::from([(
+                MANAGED_BY_LABEL.to_string(),
+                MANAGED_BY_VALUE.to_string(),
+            )])),
+            ..Default::default()
+        },
+        spec: Some(ServiceSpec {
+            type_: Some("ExternalName".to_string()),
+            external_name: Some(sleep.waker_host.clone()),
+            // Mismo nombre de puerto que las apps: el Ingress no distingue.
+            ports: Some(vec![ServicePort {
+                name: Some(PORT_NAME.to_string()),
+                port: sleep.waker_port,
+                ..Default::default()
+            }]),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
+/// Ingress de una App. `waking`: apps (esta o destinos de sus rutas) que están
+/// dormidas o despertando; sus rutas van al despertador hasta que estén listas.
 pub fn routing(
     app: &App,
     name: &str,
@@ -236,7 +268,16 @@ pub fn routing(
     host: &str,
     owner: &OwnerReference,
     config: &Config,
+    waking: &HashSet<String>,
 ) -> Routing {
+    let path_to = |path: &str, target: &str| {
+        let service = if waking.contains(target) {
+            WAKER_SERVICE
+        } else {
+            target
+        };
+        path_to(path, service)
+    };
     let can_strip = config.ingress_controller == "traefik";
     let (stripped_routes, plain_routes): (Vec<&Route>, Vec<&Route>) = app
         .spec
@@ -368,6 +409,7 @@ mod tests {
                 restarted_at: None,
                 database: None,
                 routes: vec![],
+                auto_sleep: false,
             },
         )
     }
@@ -401,6 +443,7 @@ mod tests {
             "web-team-a.localhost",
             &owner(),
             &test_config(),
+            &HashSet::new(),
         );
         assert!(routing.stripped.is_empty());
         let rule = &routing.main.spec.unwrap().rules.unwrap()[0];
@@ -536,6 +579,7 @@ mod tests {
             "web-team-a.localhost",
             &owner(),
             &test_config(),
+            &HashSet::new(),
         );
 
         let main_paths: Vec<_> = r.main.spec.unwrap().rules.unwrap()[0]
@@ -583,7 +627,7 @@ mod tests {
         }];
         let mut cfg = test_config();
         cfg.ingress_controller = "nginx".into();
-        let r = routing(&a, "web", "team-a", "h", &owner(), &cfg);
+        let r = routing(&a, "web", "team-a", "h", &owner(), &cfg, &HashSet::new());
         assert!(r.stripped.is_empty());
         assert_eq!(
             r.main.spec.unwrap().rules.unwrap()[0]
@@ -594,5 +638,49 @@ mod tests {
                 .len(),
             2
         );
+    }
+
+    #[test]
+    fn sleeping_backends_go_to_the_waker() {
+        let mut a = app();
+        a.spec.routes = vec![Route {
+            path: "/api".into(),
+            app: "api".into(),
+            strip_prefix: false,
+        }];
+        let backends = |waking: &[&str]| -> Vec<String> {
+            let waking = waking.iter().map(|s| s.to_string()).collect();
+            let r = routing(&a, "web", "team-a", "h", &owner(), &test_config(), &waking);
+            r.main.spec.unwrap().rules.unwrap()[0]
+                .http
+                .as_ref()
+                .unwrap()
+                .paths
+                .iter()
+                .map(|p| p.backend.service.as_ref().unwrap().name.clone())
+                .collect()
+        };
+        assert_eq!(backends(&[]), ["web", "api"]);
+        assert_eq!(backends(&["web"]), [WAKER_SERVICE, "api"]);
+        assert_eq!(backends(&["api"]), ["web", WAKER_SERVICE]);
+    }
+
+    #[test]
+    fn waker_is_an_external_name_with_the_app_port_name() {
+        let sleep = SleepConfig {
+            waker_host: "paas-api.paas-system.svc.cluster.local".into(),
+            waker_port: 8091,
+            metrics_service: "traefik-metrics:9100".into(),
+            idle_minutes: 30,
+        };
+        let svc = waker_service("team-a", &sleep);
+        let spec = svc.spec.unwrap();
+        assert_eq!(spec.type_.as_deref(), Some("ExternalName"));
+        assert_eq!(
+            spec.external_name.as_deref(),
+            Some("paas-api.paas-system.svc.cluster.local")
+        );
+        let port = &spec.ports.unwrap()[0];
+        assert_eq!((port.name.as_deref(), port.port), (Some(PORT_NAME), 8091));
     }
 }

@@ -5,7 +5,7 @@ use futures::stream::BoxStream;
 use hmac::{Hmac, Mac};
 use kube::ResourceExt;
 use paas_core::git::{self, GitError};
-use paas_core::{App, BuildRequest, BuildTrigger, github, new_build};
+use paas_core::{App, BuildRequest, BuildTrigger, SUSPENDED_ANNOTATION, github, new_build};
 use serde::Deserialize;
 use sha2::Sha256;
 use tracing::info;
@@ -117,6 +117,7 @@ pub async fn deploy(
 ) -> AppResult<BuildView> {
     app_name(name)?;
     let t = target(state, user, org, project, Role::Developer).await?;
+    t.ensure_active()?;
     let app = cluster::apps::get(&state.kube, &t.namespace, name)
         .await
         .map_err(|e| AppError::from(e).not_found_as("app"))?;
@@ -287,7 +288,8 @@ pub async fn github_webhook(
         let follows = app.spec.source.as_ref().is_some_and(|s| {
             s.auto_deploy && s.branch == branch && s.repo.eq_ignore_ascii_case(&repo)
         });
-        if !follows {
+        // Un proyecto vencido no construye (quedaría suspendido igual).
+        if !follows || app.annotations().contains_key(SUSPENDED_ANNOTATION) {
             continue;
         }
         let namespace = app.namespace().unwrap_or_default();

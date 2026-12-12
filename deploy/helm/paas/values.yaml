@@ -1,0 +1,68 @@
+# Imagen de la plataforma: la API (con el panel) y el operator (ver Dockerfile).
+image:
+  repository: ghcr.io/benjaminespinozafk/paas
+  tag: ""  # por defecto, la appVersion del chart
+  pullPolicy: IfNotPresent
+
+# Cómo se publican las apps: <scheme>://<app>-<proyecto>.<baseDomain>
+platform:
+  baseDomain: paas.example.com
+  urlScheme: https
+  publicPort: ""           # solo si el Ingress no escucha en 80/443 (p. ej. kind)
+  ingressClass: ""         # vacío = la clase por defecto del cluster
+  ingressController: traefik  # con traefik, las rutas pueden quitar el prefijo
+  ingressNamespace: traefik   # el tráfico a las apps solo puede llegar desde aquí
+  # Service:puerto de métricas Prometheus del Ingress, en ingressNamespace.
+  # Con él, las apps con "dormir sin visitas" se apagan solas (vacío = nunca).
+  ingressMetrics: traefik-metrics:9100
+
+api:
+  enabled: true
+  # Panel web y API. Detrás de este Ingress la API confía en X-Forwarded-For.
+  ingress:
+    enabled: false
+    host: ""               # p. ej. paas.example.com
+    className: ""
+    tlsSecret: ""
+  # Variables extra (ver la tabla de configuración del README), p. ej.:
+  #   PAAS_PROJECT_CPU: "8"
+  #   PAAS_OIDC_ISSUER: https://accounts.google.com
+  env: {}
+  # Secret con variables sensibles (PAAS_OIDC_CLIENT_SECRET, PAAS_GITHUB_WEBHOOK_SECRET…).
+  envFromSecret: ""
+  resources:
+    requests: { cpu: 50m, memory: 64Mi }
+    limits: { memory: 256Mi }
+
+operator:
+  enabled: true
+  env: {}
+  resources:
+    requests: { cpu: 50m, memory: 64Mi }
+    limits: { memory: 256Mi }
+
+# Postgres de la plataforma (usuarios, organizaciones, proyectos).
+postgres:
+  enabled: true            # false = usar database.existingSecret
+  image: postgres:17-alpine
+  storage: 5Gi
+database:
+  existingSecret: ""       # Secret con la clave DATABASE_URL (Postgres externo)
+
+# Builds desde Git con BuildKit (sin root), en un namespace propio.
+builds:
+  namespace: paas-builds
+  buildkitImage: moby/buildkit:v0.35.1-rootless
+
+# Registry donde se publican las imágenes construidas.
+registry:
+  enabled: true            # false = usar registry.host
+  host: ""                 # registry externo, p. ej. ghcr.io/mi-org
+  insecure: true           # HTTP sin TLS (solo el interno)
+  storage: 20Gi
+  clusterIP: ""            # IP fija opcional (los nodos deben poder descargar de él)
+
+# GitHub App opcional, para repos privados y webhooks.
+github:
+  appId: ""
+  existingSecret: ""       # Secret con la clave private-key.pem

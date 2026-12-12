@@ -1,0 +1,20 @@
+# Namespace de los builds. BuildKit (aun sin root) necesita seccomp/AppArmor sin
+# confinar, así que corre aquí y nunca en los namespaces de los proyectos.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ .Values.builds.namespace }}
+  labels:
+    {{- include "paas.labels" (dict "root" . "component" "builds") | nindent 4 }}
+    pod-security.kubernetes.io/enforce: privileged
+---
+# Nadie puede conectarse a un build: solo salen a clonar el repo y publicar la imagen.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: deny-ingress
+  namespace: {{ .Values.builds.namespace }}
+  labels: {{- include "paas.labels" (dict "root" . "component" "builds") | nindent 4 }}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]

@@ -33,6 +33,41 @@ pub struct Config {
     pub git_poll_seconds: u64,
     /// GitHub App para repos privados (opcional).
     pub github: Option<Arc<GitHubApp>>,
+    /// Auto-apagado; `None` si falta lo necesario para despertar las apps.
+    pub sleep: Option<SleepConfig>,
+}
+
+/// Auto-apagado de las apps con `autoSleep`.
+#[derive(Clone, Debug)]
+pub struct SleepConfig {
+    /// El "despertador" de la API (`host:puerto`), adonde apunta el Ingress de
+    /// una app dormida. La API debe correr dentro del cluster.
+    pub waker_host: String,
+    pub waker_port: i32,
+    /// Service de métricas Prometheus del Ingress (`nombre:puerto`, en
+    /// `ingress_namespace`), de donde salen las visitas de cada app.
+    pub metrics_service: String,
+    /// Minutos sin visitas antes de dormir.
+    pub idle_minutes: u64,
+}
+
+impl SleepConfig {
+    fn from_env() -> anyhow::Result<Option<Self>> {
+        let Some(waker) = std::env::var("PAAS_WAKER").ok().filter(|v| !v.is_empty()) else {
+            return Ok(None);
+        };
+        let (host, port) = waker
+            .rsplit_once(':')
+            .context("PAAS_WAKER debe ser host:puerto")?;
+        Ok(Some(Self {
+            waker_host: host.to_string(),
+            waker_port: port.parse().context("PAAS_WAKER: puerto inválido")?,
+            metrics_service: env_or("PAAS_INGRESS_METRICS", "traefik-metrics:9100"),
+            idle_minutes: env_or("PAAS_AUTO_SLEEP_MINUTES", "30")
+                .parse()
+                .context("PAAS_AUTO_SLEEP_MINUTES debe ser un número")?,
+        }))
+    }
 }
 
 impl Config {
@@ -62,6 +97,7 @@ impl Config {
             github: paas_core::github::from_env()
                 .map_err(|e| anyhow::anyhow!("GitHub App: {e}"))?
                 .map(Arc::new),
+            sleep: SleepConfig::from_env()?,
         })
     }
 
@@ -108,6 +144,7 @@ pub(crate) fn test_config() -> Config {
         buildkit_image: "moby/buildkit:test".into(),
         git_poll_seconds: 60,
         github: None,
+        sleep: None,
     }
 }
 

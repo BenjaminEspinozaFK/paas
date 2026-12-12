@@ -103,6 +103,8 @@ pub enum DatabasePhase {
     Ready,
     /// No logró arrancar (ver `issue`).
     Failed,
+    /// Apagada porque el proyecto o la organización venció (los datos se conservan).
+    Suspended,
 }
 
 #[cfg(test)]

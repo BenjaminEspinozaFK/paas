@@ -5,6 +5,7 @@ use paas_core::github::GitHubApp;
 use sqlx::PgPool;
 
 use crate::config::Config;
+use crate::limits::Limits;
 use crate::services::oidc::OidcClient;
 
 /// Estado compartido por todos los handlers (barato de clonar).
@@ -19,4 +20,6 @@ pub struct AppState {
     pub github: Option<Arc<GitHubApp>>,
     /// Login con OIDC (opcional).
     pub oidc: Option<Arc<OidcClient>>,
+    /// Límites de intentos (login, registro).
+    pub limits: Arc<Limits>,
 }

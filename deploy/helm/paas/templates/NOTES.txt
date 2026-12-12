@@ -1,0 +1,22 @@
+{{- $name := include "paas.fullname" . -}}
+{{- if .Values.api.enabled }}
+Panel:
+{{- if .Values.api.ingress.enabled }}
+  {{ .Values.platform.urlScheme }}://{{ .Values.api.ingress.host }}
+{{- else }}
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ $name }}-api 8090:80
+  y abre http://127.0.0.1:8090
+{{- end }}
+
+La primera persona que entra crea la cuenta de administrador.
+{{- end }}
+
+Apps: {{ .Values.platform.urlScheme }}://<app>-<proyecto>.{{ .Values.platform.baseDomain }}
+(un DNS comodín *.{{ .Values.platform.baseDomain }} debe apuntar al Ingress).
+{{- if .Values.registry.enabled }}
+
+Los nodos descargan las imágenes construidas de
+  {{ include "paas.registry" . }}
+Ese nombre debe resolverse desde el runtime de contenedores de cada nodo
+(ver "Registry interno" en el README).
+{{- end }}
