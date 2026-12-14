@@ -141,7 +141,7 @@
 			{#if current.error}<span class="text-red-600">{current.error}</span>{/if}
 		</div>
 	{/if}
-	<div bind:this={logBox} class="h-96 overflow-auto rounded-lg bg-zinc-950 p-3 font-mono text-[11px] leading-relaxed text-zinc-300">
+	<div bind:this={logBox} class="keep-dark h-96 overflow-auto rounded-lg bg-zinc-950 p-3 font-mono text-[11px] leading-relaxed text-zinc-300">
 		{#each logs.lines as line, i (i)}
 			<div class="whitespace-pre-wrap break-all {/error|failed/i.test(line) ? 'text-red-400' : ''}">{line}</div>
 		{:else}

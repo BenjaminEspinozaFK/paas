@@ -25,6 +25,10 @@ export const en: Record<MessageKey, string> = {
 	'nav.orgs': 'Organizations',
 	'nav.users': 'Users',
 	'nav.logout': 'Log out',
+	'theme.label': 'Theme',
+	'theme.light': 'Light',
+	'theme.dark': 'Dark',
+	'theme.system': 'Match system',
 	'nav.language': 'Language',
 
 	'auth.loginTitle': 'Sign in',
@@ -168,7 +172,7 @@ export const en: Record<MessageKey, string> = {
 
 	'app.database': 'Database',
 	'app.databaseNone': 'None',
-	'app.databaseHint': 'The app gets DATABASE_URL, PGHOST, PGPORT, PGUSER, PGPASSWORD and PGDATABASE.',
+	'app.databaseHint': 'The app gets DATABASE_URL, PGHOST, PGPORT, PGUSER, PGPASSWORD and PGDATABASE. If it expects other names, use references in its variables, e.g. POSTGRES_PASSWORD = $(PGPASSWORD).',
 	'app.routes': 'Routes',
 	'app.routesHint': 'Send part of this domain to another app in the project. For example /api → your backend, without hardcoding its URL in the frontend.',
 	'app.routesEmpty': 'No routes: this app serves the whole domain.',
@@ -180,6 +184,9 @@ export const en: Record<MessageKey, string> = {
 	'app.routesNoTargets': 'You need another app in the project to create routes.',
 	'app.envSecret': 'Secret',
 	'app.envSecretHint': 'Stored separately and never shown again.',
+	'app.envSecretRef': "Secret variables cannot use $(…): Kubernetes does not replace it and the app would get the literal text. Since the value is only a reference (not the password), it can stay unlocked.",
+	'app.envSecretRefFix': "Unlock",
+	'app.envUnknownRef': "There is no {refs} variable before this one, so the app would get the literal text. The database ones (PGHOST, PGPASSWORD…) appear when you connect one.",
 	'app.envSecretKeep': '•••••••• (unchanged)',
 
 	'phase.Building': 'Building',

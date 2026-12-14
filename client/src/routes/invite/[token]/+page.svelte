@@ -96,7 +96,7 @@
 								type="button"
 								role="tab"
 								aria-selected={mode === key}
-								class="flex-1 rounded-md px-3 py-1.5 font-medium transition {mode === key ? 'bg-zinc-900 text-white' : 'text-zinc-600 hover:text-zinc-900'}"
+								class="flex-1 rounded-md px-3 py-1.5 font-medium transition {mode === key ? 'bg-zinc-900 text-zinc-50' : 'text-zinc-600 hover:text-zinc-900'}"
 								onclick={() => (mode = key)}>{label}</button
 							>
 						{/each}

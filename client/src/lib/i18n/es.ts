@@ -24,6 +24,10 @@ export const es = {
 	'nav.orgs': 'Organizaciones',
 	'nav.users': 'Usuarios',
 	'nav.logout': 'Cerrar sesión',
+	'theme.label': 'Tema',
+	'theme.light': 'Claro',
+	'theme.dark': 'Oscuro',
+	'theme.system': 'Como el sistema',
 	'nav.language': 'Idioma',
 
 	'auth.loginTitle': 'Inicia sesión',
@@ -167,7 +171,7 @@ export const es = {
 
 	'app.database': 'Base de datos',
 	'app.databaseNone': 'Ninguna',
-	'app.databaseHint': 'La app recibe DATABASE_URL, PGHOST, PGPORT, PGUSER, PGPASSWORD y PGDATABASE.',
+	'app.databaseHint': 'La app recibe DATABASE_URL, PGHOST, PGPORT, PGUSER, PGPASSWORD y PGDATABASE. Si espera otros nombres, usa referencias en sus variables, por ejemplo POSTGRES_PASSWORD = $(PGPASSWORD).',
 	'app.routes': 'Rutas',
 	'app.routesHint': 'Envía una parte de este dominio a otra app del proyecto. Por ejemplo /api → tu backend, sin fijar su URL en el frontend.',
 	'app.routesEmpty': 'Sin rutas: todo el dominio lo atiende esta app.',
@@ -179,6 +183,9 @@ export const es = {
 	'app.routesNoTargets': 'Necesitas otra app en el proyecto para crear rutas.',
 	'app.envSecret': 'Secreta',
 	'app.envSecretHint': 'Se guarda cifrada aparte y nunca se vuelve a mostrar.',
+	'app.envSecretRef': "Las variables secretas no pueden usar $(…): Kubernetes no lo reemplaza y la app recibiría el texto tal cual. Como el valor es solo una referencia (no la contraseña), puede ir sin candado.",
+	'app.envSecretRefFix': "Quitar candado",
+	'app.envUnknownRef': "No hay ninguna variable {refs} antes de esta, así que la app recibiría el texto tal cual. Las de la base de datos (PGHOST, PGPASSWORD…) aparecen al conectar una.",
 	'app.envSecretKeep': '•••••••• (sin cambios)',
 
 	'phase.Building': 'Construyendo',
