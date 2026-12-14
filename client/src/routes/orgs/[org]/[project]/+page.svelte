@@ -14,7 +14,7 @@
 	import { i18n, t } from '#lib/i18n/index.svelte.ts';
 	import { ProjectLive } from '#lib/stores/live.svelte.ts';
 	import { session } from '#lib/stores/session.svelte.ts';
-	import { can, effectiveExpiry, type AppView, type EnvVar, type GitSource, type Org, type Project } from '#lib/api/types.ts';
+	import { can, DATABASE_ENV_KEYS, effectiveExpiry, type AppView, type EnvVar, type GitSource, type Org, type Project } from '#lib/api/types.ts';
 
 	const orgSlug = $derived(page.params.org as string);
 	const projectSlug = $derived(page.params.project as string);
@@ -242,7 +242,7 @@
 					type="button"
 					role="tab"
 					aria-selected={origin === key}
-					class="flex-1 rounded-md px-3 py-1.5 font-medium transition {origin === key ? 'bg-zinc-900 text-white' : 'text-zinc-600 hover:text-zinc-900'}"
+					class="flex-1 rounded-md px-3 py-1.5 font-medium transition {origin === key ? 'bg-zinc-900 text-zinc-50' : 'text-zinc-600 hover:text-zinc-900'}"
 					onclick={() => (origin = key)}
 				>
 					{label}
@@ -287,7 +287,7 @@
 		{/if}
 		<div>
 			<span class="label">{t('app.env')}</span>
-			<EnvEditor bind:env />
+			<EnvEditor bind:env provided={database ? DATABASE_ENV_KEYS : []} />
 		</div>
 		<label class="flex items-start gap-2.5 text-sm">
 			<input type="checkbox" class="mt-0.5 size-4 rounded border-zinc-300 text-brand-600" bind:checked={autoSleep} />

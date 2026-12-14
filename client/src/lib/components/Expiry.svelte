@@ -62,7 +62,7 @@
 {#if at}
 	<div
 		class="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-lg border px-4 py-3 text-sm
-			{expired ? 'border-red-200 bg-red-50 text-red-800' : soon ? 'border-amber-200 bg-amber-50 text-amber-800' : 'border-zinc-200 bg-white text-zinc-600'}"
+			{expired ? 'border-red-200 bg-red-50 text-red-800' : soon ? 'border-amber-200 bg-amber-50 text-amber-800' : 'border-zinc-200 bg-surface text-zinc-600'}"
 		role={expired ? 'alert' : undefined}
 	>
 		<div>

@@ -11,7 +11,7 @@
 	import StatusBadge from '#lib/components/StatusBadge.svelte';
 	import { i18n, t } from '#lib/i18n/index.svelte.ts';
 	import { LogStream, ProjectLive } from '#lib/stores/live.svelte.ts';
-	import { can, type AppView, type EnvVar, type GitSource, type Org, type Route } from '#lib/api/types.ts';
+	import { can, DATABASE_ENV_KEYS, type AppView, type EnvVar, type GitSource, type Org, type Route } from '#lib/api/types.ts';
 
 	const orgSlug = $derived(page.params.org as string);
 	const projectSlug = $derived(page.params.project as string);
@@ -353,7 +353,7 @@
 	{/if}
 
 	<!-- Logs -->
-	<section id="logs" class="mb-6 scroll-mt-20 overflow-hidden rounded-xl border border-zinc-800 bg-zinc-950 shadow-sm">
+	<section id="logs" class="keep-dark mb-6 scroll-mt-20 overflow-hidden rounded-xl border border-zinc-800 bg-zinc-950 shadow-sm">
 		<div class="flex items-center justify-between border-b border-zinc-800 px-4 py-2.5">
 			<div class="flex items-center gap-2 text-sm font-medium text-zinc-200">
 				<span class="size-2 rounded-full {logs?.lines.length ? 'bg-emerald-400' : 'bg-zinc-600'}"></span>
@@ -416,7 +416,7 @@
 			{/if}
 			<div>
 				<span class="label">{t('app.env')}</span>
-				<EnvEditor bind:env disabled={!canChange} {savedSecrets} />
+				<EnvEditor bind:env disabled={!canChange} {savedSecrets} provided={database ? DATABASE_ENV_KEYS : []} />
 			</div>
 			<div class="grid gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
 				<div>
@@ -455,7 +455,7 @@
 
 	<!-- Zona de peligro -->
 	{#if canEdit}
-		<section class="rounded-xl border border-red-200 bg-white">
+		<section class="rounded-xl border border-red-200 bg-surface">
 			<div class="flex flex-wrap items-center justify-between gap-4 px-5 py-4">
 				<div>
 					<h2 class="font-semibold text-red-700">{t('app.danger')}</h2>

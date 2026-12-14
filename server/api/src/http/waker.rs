@@ -73,11 +73,12 @@ pub async fn visit(State(state): State<AppState>, headers: HeaderMap) -> Respons
         ""
     };
     let page = format!(
-        r#"<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">{refresh}<title>{title}</title>
+        r#"<!doctype html><html><head><meta charset="utf-8"><meta name="color-scheme" content="light dark"><meta name="viewport" content="width=device-width,initial-scale=1">{refresh}<title>{title}</title>
 <style>body{{margin:0;min-height:100vh;display:grid;place-items:center;font:15px/1.5 system-ui,sans-serif;background:#fafafa;color:#18181b}}
 main{{max-width:28rem;padding:2rem;text-align:center}}h1{{font-size:1.25rem;margin:1rem 0 .5rem}}p{{color:#52525b;margin:0}}
 .spin{{width:28px;height:28px;margin:auto;border:3px solid #e4e4e7;border-top-color:#6d4aff;border-radius:50%;animation:s 1s linear infinite}}
-@keyframes s{{to{{transform:rotate(360deg)}}}}</style></head>
+@keyframes s{{to{{transform:rotate(360deg)}}}}
+@media (prefers-color-scheme:dark){{body{{background:#0e0e11;color:#f4f4f5}}p{{color:#a1a1aa}}.spin{{border-color:#27272a;border-top-color:#8b6cff}}}}</style></head>
 <body><main>{spinner}<h1>{title}</h1><p>{text}</p></main></body></html>"#
     );
     let mut response = (status, Html(page)).into_response();

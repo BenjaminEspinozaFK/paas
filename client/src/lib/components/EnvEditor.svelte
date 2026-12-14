@@ -6,13 +6,36 @@
 	let {
 		env = $bindable([]),
 		disabled = false,
-		savedSecrets = new Set<string>()
+		savedSecrets = new Set<string>(),
+		provided = []
 	}: {
 		env: EnvVar[];
 		disabled?: boolean;
 		/** Variables secretas que ya tienen un valor guardado (vacío = no cambiar). */
 		savedSecrets?: Set<string>;
+		/** Variables que pone la plataforma antes que estas (p. ej. las de la base conectada). */
+		provided?: readonly string[];
 	} = $props();
+
+	/**
+	 * Referencias `$(NOMBRE)` en un valor. Kubernetes las reemplaza por el valor
+	 * de otra variable, pero solo en variables normales (no secretas) y solo si
+	 * esa variable está definida antes en la lista.
+	 */
+	function references(value: string) {
+		return [...value.matchAll(/\$\(([A-Za-z_][A-Za-z0-9_]*)\)/g)].map((m) => m[1]);
+	}
+
+	/** Problema de las referencias de la variable `i`, si hay uno. */
+	function referenceProblem(i: number): { kind: 'secret' } | { kind: 'unknown'; names: string } | null {
+		const variable = env[i];
+		const refs = references(variable.value);
+		if (refs.length === 0) return null;
+		if (variable.secret) return { kind: 'secret' };
+		const known = new Set([...provided, ...env.slice(0, i).map((v) => v.name.trim())]);
+		const missing = refs.filter((r) => !known.has(r));
+		return missing.length ? { kind: 'unknown', names: missing.join(', ') } : null;
+	}
 
 	let pasting = $state(false);
 	let pasted = $state('');
@@ -82,6 +105,19 @@
 				</button>
 			{/if}
 		</div>
+		{@const problem = referenceProblem(i)}
+		{#if problem && !disabled}
+			<div class="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800" role="alert">
+				<span class="flex-1">
+					{problem.kind === 'secret' ? t('app.envSecretRef') : t('app.envUnknownRef', { refs: problem.names })}
+				</span>
+				{#if problem.kind === 'secret'}
+					<button type="button" class="font-medium underline underline-offset-2" onclick={() => (variable.secret = false)}>
+						{t('app.envSecretRefFix')}
+					</button>
+				{/if}
+			</div>
+		{/if}
 	{:else}
 		<p class="text-sm text-zinc-500">{t('app.envEmpty')}</p>
 	{/each}

@@ -40,7 +40,7 @@
 
 <div class="flex min-h-screen">
 	<!-- Panel de marca -->
-	<div class="relative hidden w-[44%] overflow-hidden bg-zinc-950 p-12 lg:flex lg:flex-col">
+	<div class="keep-dark relative hidden w-[44%] overflow-hidden bg-zinc-950 p-12 lg:flex lg:flex-col">
 		<div
 			class="absolute inset-0 opacity-40"
 			style="background: radial-gradient(60% 50% at 20% 10%, oklch(0.53 0.22 285 / .55), transparent),
@@ -112,16 +112,6 @@
 					</div>
 					<a class="btn-secondary w-full py-2.5" href="/api/v1/auth/oidc/login">{t('auth.oidc', { name: session.oidc })}</a>
 				{/if}
-			</div>
-
-			<div class="mt-8 flex justify-center gap-3 text-xs text-zinc-400">
-				{#each ['es', 'en'] as const as locale (locale)}
-					<button
-						type="button"
-						class="uppercase hover:text-zinc-700 {i18n.locale === locale ? 'font-semibold text-zinc-700' : ''}"
-						onclick={() => i18n.set(locale)}>{locale}</button
-					>
-				{/each}
 			</div>
 		</form>
 	</div>
