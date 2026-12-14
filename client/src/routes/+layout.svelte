@@ -5,7 +5,8 @@
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import Logo from '#lib/components/Logo.svelte';
-	import { i18n, LOCALES, t } from '#lib/i18n/index.svelte.ts';
+	import Preferences from '#lib/components/Preferences.svelte';
+	import { i18n, t } from '#lib/i18n/index.svelte.ts';
 	import { session } from '#lib/stores/session.svelte.ts';
 	import type { LayoutProps } from './$types';
 
@@ -60,9 +61,11 @@
 {:else if !session.loaded || (!session.user && !standalone)}
 	<div class="flex min-h-screen items-center justify-center text-sm text-zinc-500">{t('common.loading')}</div>
 {:else if standalone}
+	<!-- Login e invitaciones: sin barra superior, pero con idioma y tema. -->
+	<div class="fixed top-4 right-4 z-30"><Preferences /></div>
 	{@render children()}
 {:else}
-	<header class="sticky top-0 z-20 border-b border-zinc-200 bg-white/85 backdrop-blur">
+	<header class="sticky top-0 z-20 border-b border-zinc-200 bg-surface/85 backdrop-blur">
 		<div class="mx-auto flex h-14 max-w-6xl items-center gap-4 px-6">
 			<a href="/" class="shrink-0"><Logo /></a>
 
@@ -86,17 +89,7 @@
 					<a href="/admin/users" class="btn-ghost hidden sm:inline-flex">{t('nav.users')}</a>
 				{/if}
 
-				<div class="flex rounded-lg border border-zinc-200 p-0.5 text-xs" role="group" aria-label={t('nav.language')}>
-					{#each LOCALES as locale (locale)}
-						<button
-							class="rounded-md px-2 py-1 font-medium uppercase transition
-								{i18n.locale === locale ? 'bg-zinc-900 text-white' : 'text-zinc-500 hover:text-zinc-900'}"
-							onclick={() => i18n.set(locale)}
-						>
-							{locale}
-						</button>
-					{/each}
-				</div>
+				<div class="hidden sm:block"><Preferences /></div>
 
 				<div class="relative">
 					<button
@@ -118,6 +111,8 @@
 							{#if session.user?.isAdmin}
 								<a href="/admin/users" class="block rounded-md px-3 py-2 text-sm hover:bg-zinc-50 sm:hidden">{t('nav.users')}</a>
 							{/if}
+							<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+							<div class="px-3 py-2 sm:hidden" onclick={(e) => e.stopPropagation()}><Preferences /></div>
 							<button
 								class="w-full rounded-md px-3 py-2 text-left text-sm text-zinc-700 hover:bg-zinc-50"
 								onclick={() => session.logout()}

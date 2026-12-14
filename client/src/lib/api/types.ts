@@ -190,6 +190,8 @@ export interface DatabaseCredentials {
 
 /** Valor con el que la API muestra los valores ocultos. */
 export const MASKED_VALUE = '••••••••';
+/** Variables que recibe una app con base de datos (ver `DATABASE_ENV_KEYS` en el core). */
+export const DATABASE_ENV_KEYS = ['DATABASE_URL', 'PGHOST', 'PGPORT', 'PGUSER', 'PGPASSWORD', 'PGDATABASE'] as const;
 export const POSTGRES_VERSIONS = ['17', '16', '18'];
 
 export interface AppView {
