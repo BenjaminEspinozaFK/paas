@@ -156,6 +156,9 @@
 			</p>
 		</div>
 		<div class="flex gap-2">
+			{#if canAdmin && !project.expiresAt}
+				<button class="btn-ghost text-zinc-500" onclick={() => expiry?.edit()}>{t('expiry.set')}</button>
+			{/if}
 			{#if canAdmin}
 				<button class="btn-ghost text-zinc-500 hover:text-red-600" onclick={() => ((deleting = true), (confirmText = ''))}>
 					{t('project.delete')}

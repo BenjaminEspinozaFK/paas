@@ -137,6 +137,9 @@
 				<span class="font-mono">{org.slug}</span> · {t(`roles.${org.role}` as const)}
 			</p>
 		</div>
+		{#if isOwner && !org.expiresAt}
+			<button class="btn-ghost text-zinc-500" onclick={() => expiry?.edit()}>{t('expiry.set')}</button>
+		{/if}
 		{#if canCreate && tab === 'projects' && projects.length > 0}
 			<button class="btn-primary" onclick={openCreate}>+ {t('org.newProject')}</button>
 		{/if}
