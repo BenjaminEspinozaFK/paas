@@ -46,7 +46,7 @@ pub struct CreateOrg {
 
 /// Crea la organización; quien la crea queda como owner.
 pub async fn create(state: &AppState, user: &User, input: CreateOrg) -> AppResult<OrgAccess> {
-    validate::slug("slug", &input.slug, 30)?;
+    validate::org_slug(&input.slug)?;
     validate::display_name("name", &input.name)?;
     let name = input.name.trim().to_string();
 

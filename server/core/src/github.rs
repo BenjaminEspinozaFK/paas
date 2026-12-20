@@ -111,10 +111,17 @@ impl GitHubApp {
                 .json()
                 .await
                 .map_err(|e| e.to_string())?;
+        // Token solo para este repositorio y solo para leer su código: la
+        // instalación puede cubrir otros repos (de otras personas) que este
+        // build no tiene por qué ver.
         let token: Token = call(client.post(format!(
             "{API}/app/installations/{}/access_tokens",
             installation.id
         )))
+        .json(&serde_json::json!({
+            "repositories": [repo],
+            "permissions": { "contents": "read" },
+        }))
         .send()
         .await
         .map_err(|e| e.to_string())?

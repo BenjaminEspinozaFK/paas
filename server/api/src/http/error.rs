@@ -19,6 +19,7 @@ fn status_and_code(err: &AppError) -> (StatusCode, &'static str) {
         AppError::Conflict(_) => (StatusCode::CONFLICT, "conflict"),
         AppError::Validation { .. } => (StatusCode::UNPROCESSABLE_ENTITY, "validation"),
         AppError::BadRequest(_) => (StatusCode::BAD_REQUEST, "bad_request"),
+        AppError::QuotaExceeded(_) => (StatusCode::CONFLICT, "quota_exceeded"),
         AppError::Expired => (StatusCode::FORBIDDEN, "project_expired"),
         AppError::TooManyRequests(_) => (StatusCode::TOO_MANY_REQUESTS, "rate_limited"),
         AppError::Internal(_) => (StatusCode::INTERNAL_SERVER_ERROR, "internal"),

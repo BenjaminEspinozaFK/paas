@@ -86,7 +86,7 @@ Lo configurable está en [`values.yaml`](deploy/helm/paas/values.yaml): dominio,
 
 **Permisos mínimos** ([`rbac.yaml`](deploy/helm/paas/templates/rbac.yaml)): la API y el operator tienen cada uno su ServiceAccount con solo los verbos que usan. Ninguno puede **listar** Secrets (solo leer los que conoce por nombre); los Jobs de build solo se crean en el namespace de builds, y las métricas del Ingress solo se leen en el suyo.
 
-**Registry interno**: los nodos descargan las imágenes construidas de `<release>-registry.<namespace>.svc.cluster.local:5000`, un nombre que el runtime de contenedores del nodo no resuelve solo. En kind, `make registry`/`make deploy` le fijan una IP (`registry.clusterIP`) y configuran el containerd del nodo. En producción conviene un registry externo con TLS (`registry.enabled=false`, `registry.host=…`).
+**Registry interno**: los nodos descargan las imágenes construidas de `<release>-registry.<namespace>.svc.cluster.local:5000`, un nombre que el runtime de contenedores del nodo no resuelve solo. En kind, `make registry`/`make deploy` le fijan una IP (`registry.clusterIP`) y configuran el containerd del nodo. En producción conviene un registry externo con TLS (`registry.enabled=false`, `registry.host=…`). El registry solo acepta conexiones de los builds; si tu CNI aplica las NetworkPolicies también al tráfico que viene de los nodos (desde ahí descargan las imágenes), agrega la red de los nodos en `registry.pullFrom`.
 
 ## Deploy desde Git
 
@@ -151,7 +151,14 @@ Este proyecto **nunca usa tu `~/.kube/config` por accidente**:
 - **Webhooks** verificados con HMAC-SHA256 en tiempo constante; sin secreto configurado, el endpoint no existe.
 - **Repos Git solo de hosts permitidos** (`PAAS_GIT_ALLOWED_HOSTS`): la plataforma hace peticiones a la URL del repo, y limitar los hosts evita usarla para sondear servicios internos del cluster (SSRF). Las URLs con credenciales se rechazan.
 - **Builds aislados** del proyecto: corren en `paas-builds` (que no acepta conexiones entrantes), con BuildKit sin root, máximo 30 minutos. Los tokens de GitHub viajan como secreto de build.
-- **OIDC** verificado de punta a punta (ver arriba). Invitaciones con tokens de 256 bits guardados como hash y consumo atómico de usos.
+- **OIDC** verificado de punta a punta (ver arriba). Solo se aceptan correos que el proveedor marca como verificados, y cada cuenta queda unida a una identidad del proveedor (emisor + `sub`): otra identidad con el mismo correo no puede tomarla. Invitaciones con tokens de 256 bits guardados como hash y consumo atómico de usos.
+- **CSRF y clickjacking**: las acciones (POST, PUT, PATCH, DELETE) enviadas desde otra página se rechazan (`Sec-Fetch-Site` / `Origin`), y el panel no se puede mostrar dentro de un `<iframe>` (`X-Frame-Options`, `frame-ancestors`). También envía `nosniff` y `Referrer-Policy`.
+- **Imágenes internas por proyecto**: una app solo puede usar imágenes del registry interno de su propio proyecto.
+- **Reglas de red de la plataforma** (chart): el registry solo acepta conexiones de los builds, el Postgres de la plataforma solo de la API, y la API solo del controlador de Ingress. Desde un proyecto no se alcanza ninguno (probado en kind).
+- **Topes**: además de CPU, memoria, disco y réplicas, cada proyecto tiene un máximo de apps, bases, builds, Services, Secrets y volúmenes; y como mucho 4 builds corren a la vez en toda la plataforma (`builds.maxParallel`).
+- **Token de GitHub mínimo**: cada build pide un token válido solo para su repositorio y solo para leer código.
+- **Nombres reservados**: una organización no puede llamarse `kube`, `paas`, `traefik`, `cert`… (su namespace chocaría con uno del sistema), y la API solo borra namespaces creados por la plataforma.
+- **Apps sin token de Kubernetes**: los pods de apps, bases y builds no montan el token de su cuenta de servicio.
 - **Dependencias auditadas**: `make audit` (RustSec + npm). Las excepciones están justificadas en [`server/.cargo/audit.toml`](server/.cargo/audit.toml).
 
 **Pendiente antes de producción:**
@@ -159,7 +166,8 @@ Este proyecto **nunca usa tu `~/.kube/config` por accidente**:
 - La configuración inicial (`/auth/setup`) la puede hacer quien llegue primero a una instalación nueva: hay que completarla apenas se instale (o protegerla con un token).
 - Servir el panel en un dominio distinto al de las apps (p. ej. `panel.ejemplo.com` vs `*.apps-ejemplo.com`), con HTTPS y `PAAS_SECURE_COOKIES=true`.
 - Cifrado de Secrets en reposo en etcd (configuración del cluster, no de paas).
-- **Registry sin autenticación**: cualquier pod del cluster puede descargar las imágenes de cualquier proyecto. Si una imagen tuviera secretos dentro, otro proyecto podría leerlos. Falta autenticación por proyecto (p. ej. Harbor con un robot por proyecto).
+- **Registry sin autenticación**: las reglas de red impiden llegar a él desde los proyectos, pero un build (cualquier `RUN` de un Dockerfile) sí puede publicar o sobrescribir imágenes de otros proyectos. Falta que las apps usen la imagen por su huella (`@sha256:…`) en vez de por etiqueta, y autenticación por proyecto (p. ej. Harbor con un robot por proyecto).
+- **GitHub App compartida**: cualquier usuario puede construir un repo privado de una cuenta donde la GitHub App esté instalada. Falta que el admin de la plataforma asocie cuentas de GitHub a cada organización.
 - **Builds compartidos**: los builds de todos los proyectos corren en el mismo namespace y BuildKit necesita seccomp/AppArmor sin confinar. Conviene nodos dedicados a builds o microVMs (Kata/Firecracker) para aislarlos mejor.
 - Limpieza de imágenes viejas en el registry (garbage collection).
 - Migrar TLS de `ring` a `aws-lc-rs` (intercambio de claves post-cuántico).

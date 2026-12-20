@@ -136,6 +136,8 @@ pub fn deployment(app: &App, name: &str, namespace: &str, owner: &OwnerReference
                     ..Default::default()
                 }),
                 spec: Some(PodSpec {
+                    // No necesita hablar con Kubernetes: sin token de la cuenta de servicio.
+                    automount_service_account_token: Some(false),
                     containers: vec![container],
                     ..Default::default()
                 }),

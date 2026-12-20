@@ -18,3 +18,15 @@ metadata:
 spec:
   podSelector: {}
   policyTypes: [Ingress]
+---
+# Tope de builds simultáneos: cada uno puede usar hasta 2 CPU y 3 GiB. Los que
+# no caben esperan su turno (el Job crea su pod cuando hay espacio).
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: builds
+  namespace: {{ .Values.builds.namespace }}
+  labels: {{- include "paas.labels" (dict "root" . "component" "builds") | nindent 4 }}
+spec:
+  hard:
+    pods: {{ .Values.builds.maxParallel | quote }}

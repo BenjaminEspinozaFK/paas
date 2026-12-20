@@ -82,6 +82,69 @@ pub fn env_name(value: &str) -> AppResult<()> {
 
 /// Valida la parte configurable de una App. `image` es `None` cuando la App se
 /// construye desde Git (la imagen la pone la plataforma).
+/// Una imagen del registry interno solo puede ser del propio proyecto: ahí
+/// están las imágenes construidas de todos, y sin esta regla un proyecto podría
+/// ejecutar (y así leer) el código de otro.
+/// Prefijos de namespaces de sistemas conocidos. El namespace de un proyecto es
+/// `<org>-<proyecto>`: una organización con uno de estos nombres podría crear
+/// `kube-system`, `paas-builds` o `cert-manager` antes que su dueño real.
+const RESERVED_ORGS: &[&str] = &[
+    "kube",
+    "paas",
+    "traefik",
+    "ingress",
+    "cert",
+    "cattle",
+    "fleet",
+    "local",
+    "longhorn",
+    "metallb",
+    "calico",
+    "tigera",
+    "cilium",
+    "istio",
+    "linkerd",
+    "flux",
+    "gatekeeper",
+    "default",
+];
+
+pub fn org_slug(slug: &str) -> AppResult<()> {
+    self::slug("slug", slug, 30)?;
+    if RESERVED_ORGS.contains(&slug) || slug.starts_with("kube") {
+        return Err(AppError::validation("slug", "this name is reserved"));
+    }
+    Ok(())
+}
+
+pub fn internal_image(image: &str, registry: &str, namespace: &str) -> AppResult<()> {
+    let host_of = |reference: &str| {
+        let host = reference.split('/').next().unwrap_or_default();
+        host.split(':')
+            .next()
+            .unwrap_or_default()
+            .to_ascii_lowercase()
+    };
+    let image = image.trim();
+    let Some((host, path)) = image.split_once('/') else {
+        return Ok(()); // "nginx", "redis:7": de Docker Hub
+    };
+    if host_of(host) != host_of(registry) {
+        return Ok(());
+    }
+    if path
+        .to_ascii_lowercase()
+        .starts_with(&format!("{namespace}/"))
+    {
+        Ok(())
+    } else {
+        Err(AppError::validation(
+            "image",
+            "images from the platform registry can only come from this project",
+        ))
+    }
+}
+
 pub fn app_spec(image: Option<&str>, port: i32, replicas: i32, env: &[EnvVar]) -> AppResult<()> {
     if let Some(image) = image
         && (image.trim().is_empty() || image.contains(char::is_whitespace))
@@ -435,5 +498,37 @@ mod tests {
         assert!(quota(&q("0.5", "1.5Gi", "10Gi", 5)).is_ok());
         assert!(quota(&q("inf", "4Gi", "10Gi", 5)).is_err());
         assert!(quota(&q("1e3", "4Gi", "10Gi", 5)).is_err());
+    }
+
+    #[test]
+    fn internal_images_belong_to_their_project() {
+        let reg = "paas-registry.paas-system.svc.cluster.local:5000";
+        let ok = |image: &str| internal_image(image, reg, "team-a").is_ok();
+        assert!(ok("nginx:1.27"));
+        assert!(ok("ghcr.io/acme/web:1.0"));
+        assert!(ok(&format!("{reg}/team-a/web:web-1234567-abcd")));
+        assert!(
+            !ok(&format!("{reg}/team-b/web:web-1234567-abcd")),
+            "otro proyecto"
+        );
+        assert!(!ok(&format!("{reg}//team-b/web:1")));
+        assert!(!ok(
+            "PAAS-REGISTRY.paas-system.svc.cluster.local:5000/team-b/web:1"
+        ));
+        assert!(
+            !ok("paas-registry.paas-system.svc.cluster.local/team-b/web:1"),
+            "sin puerto"
+        );
+        assert!(!ok(&format!("{reg}/team-a-x/web:1")), "prefijo parecido");
+    }
+
+    #[test]
+    fn system_names_are_reserved_for_organizations() {
+        for bad in ["kube", "kubernetes", "paas", "traefik", "cert", "default"] {
+            assert!(org_slug(bad).is_err(), "{bad}");
+        }
+        for ok in ["acme", "uct-taller", "paasito"] {
+            assert!(org_slug(ok).is_ok(), "{ok}");
+        }
     }
 }

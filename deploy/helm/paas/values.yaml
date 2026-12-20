@@ -52,6 +52,7 @@ database:
 # Builds desde Git con BuildKit (sin root), en un namespace propio.
 builds:
   namespace: paas-builds
+  maxParallel: 4           # builds simultáneos de toda la plataforma (los demás esperan)
   buildkitImage: moby/buildkit:v0.35.1-rootless
 
 # Registry donde se publican las imágenes construidas.
@@ -61,6 +62,9 @@ registry:
   insecure: true           # HTTP sin TLS (solo el interno)
   storage: 20Gi
   clusterIP: ""            # IP fija opcional (los nodos deben poder descargar de él)
+  # Red de los nodos (CIDR), si el CNI aplica las NetworkPolicies también al
+  # tráfico que viene de los nodos: desde ahí descargan las imágenes.
+  pullFrom: []
 
 # GitHub App opcional, para repos privados y webhooks.
 github:

@@ -168,6 +168,11 @@ pub async fn delete(
     project_slug: &str,
 ) -> AppResult<()> {
     let (_, project) = access(state, user, org_slug, project_slug, Role::Admin).await?;
-    namespaces::delete(&state.kube, &project.namespace).await?;
+    if !namespaces::delete(&state.kube, &project.namespace).await? {
+        return Err(AppError::Conflict(format!(
+            "namespace {} was not created by the platform; refusing to delete it",
+            project.namespace
+        )));
+    }
     Ok(projects::delete(&state.db, project.id).await?)
 }
