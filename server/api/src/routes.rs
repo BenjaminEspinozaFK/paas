@@ -4,14 +4,14 @@
 //! - `/healthz`     chequeo de salud
 //! - todo lo demás  el frontend compilado (`client/build`), si existe
 
-use axum::Router;
 use axum::routing::{delete, get, post, put};
+use axum::{Router, middleware};
 use tower_http::services::{ServeDir, ServeFile};
 use tower_http::trace::TraceLayer;
 use tracing::{info, warn};
 
 use crate::error::AppError;
-use crate::http::{apps, auth, builds, databases, invites, oidc, orgs, projects, users};
+use crate::http::{apps, auth, builds, databases, invites, oidc, orgs, projects, security, users};
 use crate::state::AppState;
 
 const PROJECT: &str = "/orgs/{org}/projects/{project}";
@@ -114,7 +114,10 @@ pub fn router(state: AppState) -> Router {
     let web_dir = state.config.web_dir.clone();
     let mut app = Router::new()
         .route("/healthz", get(|| async { "ok" }))
-        .nest("/api/v1", api());
+        .nest(
+            "/api/v1",
+            api().layer(middleware::from_fn(security::same_origin)),
+        );
 
     if web_dir.join("index.html").exists() {
         info!(dir = %web_dir.display(), "sirviendo el frontend");
@@ -124,5 +127,7 @@ pub fn router(state: AppState) -> Router {
     } else {
         warn!(dir = %web_dir.display(), "frontend no compilado; solo API (compílalo con `make client`)");
     }
-    app.layer(TraceLayer::new_for_http()).with_state(state)
+    app.layer(middleware::from_fn(security::headers))
+        .layer(TraceLayer::new_for_http())
+        .with_state(state)
 }

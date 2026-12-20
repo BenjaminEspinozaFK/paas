@@ -1,0 +1,78 @@
+{{- /*
+Reglas de red de la plataforma. Los pods de los proyectos pueden salir hacia
+cualquier parte del cluster, así que lo que vive aquí se protege por su cuenta:
+cada componente solo acepta conexiones de quien realmente las necesita.
+*/}}
+{{- $name := include "paas.fullname" . }}
+{{- if .Values.registry.enabled }}
+# Registry: solo los builds publican imágenes. Sin esta regla, cualquier app de
+# cualquier proyecto podría listar, descargar o sobrescribir las imágenes de otros.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}-registry
+  labels: {{- include "paas.labels" (dict "root" . "component" "registry") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {{- include "paas.selectorLabels" (dict "root" . "component" "registry") | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.builds.namespace }}
+      ports:
+        - port: registry
+    {{- with .Values.registry.pullFrom }}
+    # Los nodos descargan las imágenes desde su propia red.
+    - from:
+        {{- range . }}
+        - ipBlock:
+            cidr: {{ . }}
+        {{- end }}
+      ports:
+        - port: registry
+    {{- end }}
+{{- end }}
+{{- if .Values.postgres.enabled }}
+---
+# Postgres de la plataforma: solo la API.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}-postgres
+  labels: {{- include "paas.labels" (dict "root" . "component" "postgres") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {{- include "paas.selectorLabels" (dict "root" . "component" "postgres") | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: {{- include "paas.selectorLabels" (dict "root" . "component" "api") | nindent 14 }}
+      ports:
+        - port: postgres
+{{- end }}
+{{- if .Values.api.enabled }}
+---
+# API: solo desde el controlador de Ingress (el panel y el despertador de apps).
+# Así nadie la llama directo desde un pod para falsificar su IP de origen y
+# saltarse el límite de intentos de login.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}-api
+  labels: {{- include "paas.labels" (dict "root" . "component" "api") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {{- include "paas.selectorLabels" (dict "root" . "component" "api") | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.platform.ingressNamespace }}
+      ports:
+        - port: http
+        - port: waker
+{{- end }}

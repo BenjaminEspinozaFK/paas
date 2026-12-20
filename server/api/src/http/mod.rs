@@ -13,5 +13,6 @@ pub mod invites;
 pub mod oidc;
 pub mod orgs;
 pub mod projects;
+pub mod security;
 pub mod users;
 pub mod waker;

@@ -263,6 +263,9 @@ pub async fn create(
     // Con repositorio, la imagen la pone la plataforma tras el primer build.
     let image = (source.is_none()).then_some(input.image.as_str());
     validate::app_spec(image, input.port, input.replicas, &input.env)?;
+    if let Some(image) = image {
+        validate::internal_image(image, &state.config.registry, &t.namespace)?;
+    }
     check_links(
         state,
         &t.namespace,
@@ -402,6 +405,9 @@ pub async fn update(
     };
     // Validamos el resultado final: lo enviado combinado con lo actual.
     let image = input.image.as_deref().unwrap_or(&current.spec.image);
+    if let Some(new_image) = &input.image {
+        validate::internal_image(new_image, &state.config.registry, &t.namespace)?;
+    }
     validate::app_spec(
         (!has_source).then_some(image),
         input.port.unwrap_or(current.spec.port),

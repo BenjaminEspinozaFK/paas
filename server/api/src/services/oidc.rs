@@ -59,6 +59,9 @@ struct Jwks {
 #[derive(Debug, Deserialize, PartialEq)]
 pub struct Claims {
     pub iss: String,
+    /// Identificador estable de la persona en el proveedor.
+    #[serde(default)]
+    pub sub: String,
     pub aud: serde_json::Value,
     pub exp: i64,
     #[serde(default)]
@@ -146,7 +149,16 @@ pub fn pkce_challenge(verifier: &str) -> String {
 /// Solo rutas relativas de la UI (evita redirigir a otro sitio: "open redirect").
 pub fn safe_next(next: Option<&str>) -> String {
     match next {
-        Some(n) if n.starts_with('/') && !n.starts_with("//") && !n.contains('\\') => n.to_string(),
+        // Solo caracteres visibles: los navegadores borran tabulaciones y saltos
+        // de línea, y "/<tab>/sitio.com" terminaría siendo "//sitio.com".
+        Some(n)
+            if n.starts_with('/')
+                && !n.starts_with("//")
+                && !n.contains('\\')
+                && n.chars().all(|c| c.is_ascii_graphic()) =>
+        {
+            n.to_string()
+        }
         _ => "/".to_string(),
     }
 }
@@ -340,20 +352,23 @@ pub async fn finish(
     )
     .map_err(|e| AppError::BadRequest(format!("invalid id_token: {e}")))?;
 
-    let email = claims
-        .email
-        .as_deref()
-        .map(str::to_lowercase)
-        .ok_or_else(|| AppError::BadRequest("the provider did not share an email".into()))?;
-    if claims.email_verified == Some(false) {
-        return Err(AppError::BadRequest("the email is not verified".into()));
-    }
+    let email = verified_email(&claims)?;
     let name = claims
         .name
-        .or(claims.preferred_username)
+        .clone()
+        .or(claims.preferred_username.clone())
         .unwrap_or_else(|| email.split('@').next().unwrap_or_default().to_string());
+    let subject = format!("{}#{}", claims.iss, claims.sub);
 
-    let user = find_or_create_user(state, oidc, &email, &name, pending.invite.is_some()).await?;
+    let user = find_or_create_user(
+        state,
+        oidc,
+        &subject,
+        &email,
+        &name,
+        pending.invite.is_some(),
+    )
+    .await?;
     let mut redirect = safe_next(pending.next.as_deref());
     if let Some(invite) = pending.invite {
         let org = invites::accept(state, &user, &invite).await?;
@@ -374,24 +389,61 @@ fn token_kid(token: &str) -> Option<String> {
         .map(String::from)
 }
 
-/// Cuenta de quien entra: la existente con ese correo, o una nueva si viene
-/// con invitación o si su dominio de correo está permitido.
+/// El correo de quien entra, solo si el proveedor confirma que lo verificó.
+/// Si no lo confirma, cualquiera podría escribir el correo de otra persona (por
+/// ejemplo el del administrador) y entrar a su cuenta.
+fn verified_email(claims: &Claims) -> AppResult<String> {
+    if claims.sub.is_empty() {
+        return Err(AppError::BadRequest(
+            "the provider did not identify the user".into(),
+        ));
+    }
+    let email = claims
+        .email
+        .as_deref()
+        .map(str::to_lowercase)
+        .ok_or_else(|| AppError::BadRequest("the provider did not share an email".into()))?;
+    if claims.email_verified != Some(true) {
+        return Err(AppError::BadRequest(
+            "the provider did not verify the email".into(),
+        ));
+    }
+    Ok(email)
+}
+
+/// Cuenta de quien entra:
+/// 1. la unida a esta identidad del proveedor;
+/// 2. si no hay, la que tenga ese correo, y se une a esta identidad (si ya
+///    estaba unida a otra, se rechaza);
+/// 3. si no hay, una nueva, solo con invitación o con un dominio permitido.
 async fn find_or_create_user(
     state: &AppState,
     oidc: &OidcClient,
+    subject: &str,
     email: &str,
     name: &str,
     has_invite: bool,
 ) -> AppResult<User> {
-    if let Some(found) = users::find_with_hash(&state.db, email).await? {
-        return Ok(found.user);
+    if let Some(user) = users::find_by_oidc_subject(&state.db, subject).await? {
+        return Ok(user);
+    }
+    if let Some((user, linked)) = users::find_for_oidc(&state.db, email).await? {
+        if linked.is_some() {
+            // Otra identidad del proveedor ya es dueña de esta cuenta.
+            return Err(AppError::Forbidden);
+        }
+        users::set_oidc_subject(&state.db, user.id, subject).await?;
+        return Ok(user);
     }
     let domain = email.rsplit('@').next().unwrap_or_default();
     let allowed = oidc.config.allowed_domains.iter().any(|d| d == domain);
     if !has_invite && !allowed {
         return Err(AppError::Forbidden);
     }
-    let created = users::insert(&state.db, email, name, NO_PASSWORD, false).await?;
+    let mut tx = state.db.begin().await?;
+    let created = users::insert(&mut *tx, email, name, NO_PASSWORD, false).await?;
+    users::set_oidc_subject(&mut *tx, created.id, subject).await?;
+    tx.commit().await?;
     Ok(User {
         id: created.id,
         email: created.email,
@@ -540,9 +592,41 @@ mod tests {
     }
 
     #[test]
+    fn only_verified_emails_get_in() {
+        let claims = |verified: Option<bool>, sub: &str| Claims {
+            iss: ISSUER.into(),
+            sub: sub.into(),
+            aud: serde_json::json!("paas"),
+            exp: NOW,
+            nonce: None,
+            email: Some("Admin@Example.com".into()),
+            email_verified: verified,
+            name: None,
+            preferred_username: None,
+        };
+        assert_eq!(
+            verified_email(&claims(Some(true), "123")).unwrap(),
+            "admin@example.com"
+        );
+        // Sin el dato de verificación no basta: así se tomaría una cuenta ajena.
+        assert!(verified_email(&claims(None, "123")).is_err());
+        assert!(verified_email(&claims(Some(false), "123")).is_err());
+        assert!(verified_email(&claims(Some(true), "")).is_err());
+    }
+
+    #[test]
     fn next_must_be_a_local_path() {
         assert_eq!(safe_next(Some("/orgs/acme")), "/orgs/acme");
-        for bad in ["https://evil.com", "//evil.com", "/\\evil.com", "orgs"] {
+        for bad in [
+            "https://evil.com",
+            "//evil.com",
+            "/\\evil.com",
+            "orgs",
+            // Los navegadores borran tabulaciones y saltos: quedaría "//evil.com".
+            "/\t/evil.com",
+            "/\n/evil.com",
+            "/ /evil.com",
+        ] {
             assert_eq!(safe_next(Some(bad)), "/", "{bad}");
         }
         assert_eq!(safe_next(None), "/");
