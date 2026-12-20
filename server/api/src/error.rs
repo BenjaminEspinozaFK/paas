@@ -25,6 +25,9 @@ pub enum AppError {
     /// El proyecto (o su organización) venció: no se puede cambiar ni encender.
     #[error("this project has expired")]
     Expired,
+    /// El proyecto llegó al tope de su cuota (de recursos o de objetos).
+    #[error("{0}")]
+    QuotaExceeded(String),
     /// Demasiados intentos: hay que esperar estos segundos.
     #[error("too many attempts, try again in {0} seconds")]
     TooManyRequests(u64),
@@ -76,6 +79,12 @@ impl From<kube::Error> for AppError {
             kube::Error::Api(status) if status.code == 404 => Self::NotFound("resource"),
             kube::Error::Api(status) if status.code == 409 => {
                 Self::Conflict(status.message.clone())
+            }
+            // 403 por cuota: el proyecto llegó a su tope de objetos o recursos.
+            kube::Error::Api(status)
+                if status.code == 403 && status.message.contains("exceeded quota") =>
+            {
+                Self::QuotaExceeded(status.message.clone())
             }
             // 422: Kubernetes rechazó el objeto (por ejemplo, validación del CRD).
             kube::Error::Api(status) if status.code == 422 => {

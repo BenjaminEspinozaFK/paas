@@ -329,6 +329,7 @@ export const en: Record<MessageKey, string> = {
 	'expiry.dateHint': "In your time zone.",
 	'expiry.remove': "Remove date",
 	'errors.rate_limited': "Too many attempts. Wait a few minutes and try again.",
+	'errors.quota_exceeded': "The project hit its quota. Remove something you do not use or ask the platform admin for more. ({message})",
 	'errors.project_expired': "This project has expired: it can be viewed and deleted, but not changed. Ask an admin to extend the date.",
 	'fields.cpu': "CPU",
 	'fields.memory': "Memory",

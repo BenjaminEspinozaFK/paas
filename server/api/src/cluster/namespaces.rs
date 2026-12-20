@@ -51,13 +51,26 @@ pub async fn create(client: &Client, namespace: &Namespace) -> kube::Result<()> 
 }
 
 /// Borra el namespace (y con él todas sus Apps). Si ya no existe, no es error.
-pub async fn delete(client: &Client, name: &str) -> kube::Result<()> {
-    match Api::<Namespace>::all(client.clone())
-        .delete(name, &DeleteParams::background())
-        .await
-    {
-        Ok(_) => Ok(()),
-        Err(kube::Error::Api(status)) if status.code == 404 => Ok(()),
+/// Borra el namespace de un proyecto. Devuelve `false` (y no borra nada) si
+/// existe pero no lo creó paas: la API nunca debe borrar un namespace ajeno,
+/// aunque un dato equivocado apunte a él.
+pub async fn delete(client: &Client, name: &str) -> kube::Result<bool> {
+    let api = Api::<Namespace>::all(client.clone());
+    let Some(namespace) = api.get_opt(name).await? else {
+        return Ok(true); // ya no existe
+    };
+    let managed = namespace
+        .metadata
+        .labels
+        .as_ref()
+        .and_then(|l| l.get(MANAGED_BY_LABEL))
+        .is_some_and(|v| v == MANAGED_BY_VALUE);
+    if !managed {
+        return Ok(false);
+    }
+    match api.delete(name, &DeleteParams::background()).await {
+        Ok(_) => Ok(true),
+        Err(kube::Error::Api(status)) if status.code == 404 => Ok(true),
         Err(e) => Err(e),
     }
 }
@@ -100,17 +113,31 @@ pub fn limit_range(namespace: &str) -> LimitRange {
 
 /// Total del proyecto. Se limitan los *límites* de CPU y memoria (lo máximo
 /// que pueden usar sus réplicas), el espacio en volúmenes y la cantidad de pods.
+/// Topes de cantidad de objetos por proyecto. Las réplicas ya tienen cuota, pero
+/// una app con 0 réplicas no cuenta: sin estos topes alguien podría crear miles
+/// de recursos y cargar al cluster. Son holgados para un uso normal.
+const OBJECT_LIMITS: &[(&str, &str)] = &[
+    ("count/apps.paas.dev", "50"),
+    ("count/databases.paas.dev", "10"),
+    ("count/builds.paas.dev", "500"), // se guardan 10 por app
+    ("services", "70"),
+    ("secrets", "100"),
+    ("persistentvolumeclaims", "10"),
+];
+
 pub fn resource_quota(namespace: &str, quota: &Quota) -> ResourceQuota {
     let pods = quota.pods.to_string();
+    let mut hard = quantities(&[
+        ("limits.cpu", &quota.cpu),
+        ("limits.memory", &quota.memory),
+        ("requests.storage", &quota.storage),
+        ("pods", &pods),
+    ]);
+    hard.extend(quantities(OBJECT_LIMITS));
     ResourceQuota {
         metadata: meta(namespace),
         spec: Some(ResourceQuotaSpec {
-            hard: Some(quantities(&[
-                ("limits.cpu", &quota.cpu),
-                ("limits.memory", &quota.memory),
-                ("requests.storage", &quota.storage),
-                ("pods", &pods),
-            ])),
+            hard: Some(hard),
             ..Default::default()
         }),
         ..Default::default()
@@ -172,6 +199,9 @@ mod tests {
         assert_eq!(hard["limits.memory"].0, "4Gi");
         assert_eq!(hard["requests.storage"].0, "10Gi");
         assert_eq!(hard["pods"].0, "20");
+        // También limita cuántas apps y bases se pueden crear.
+        assert_eq!(hard["count/apps.paas.dev"].0, "50");
+        assert_eq!(hard["count/databases.paas.dev"].0, "10");
     }
 
     #[test]

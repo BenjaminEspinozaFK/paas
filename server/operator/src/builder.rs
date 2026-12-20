@@ -165,6 +165,8 @@ pub fn job(build: &Build, config: &Config, with_token: bool) -> Job {
                     ..Default::default()
                 }),
                 spec: Some(PodSpec {
+                    // No necesita hablar con Kubernetes: sin token de la cuenta de servicio.
+                    automount_service_account_token: Some(false),
                     restart_policy: Some("Never".to_string()),
                     containers: vec![container],
                     volumes: Some(vec![Volume {

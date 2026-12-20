@@ -328,6 +328,7 @@ export const es = {
 	'expiry.dateHint': "Según tu zona horaria.",
 	'expiry.remove': "Quitar fecha",
 	'errors.rate_limited': "Demasiados intentos. Espera unos minutos y vuelve a intentar.",
+	'errors.quota_exceeded': "El proyecto llegó al tope de su cuota. Elimina algo que no uses o pide más cuota a quien administra la plataforma. ({message})",
 	'errors.project_expired': "Este proyecto venció: se puede ver y eliminar, pero no modificar. Pide a un administrador que extienda la fecha.",
 	'fields.cpu': "CPU",
 	'fields.memory': "Memoria",
