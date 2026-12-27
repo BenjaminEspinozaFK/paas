@@ -51,6 +51,15 @@ pub async fn create(client: &Client, namespace: &Namespace) -> kube::Result<()> 
 }
 
 /// Borra el namespace (y con él todas sus Apps). Si ya no existe, no es error.
+/// ¿El namespace se está borrando? Kubernetes tarda un rato en vaciarlo, y
+/// mientras tanto no se puede crear otro con el mismo nombre.
+pub async fn is_terminating(client: &Client, name: &str) -> kube::Result<bool> {
+    Ok(Api::<Namespace>::all(client.clone())
+        .get_opt(name)
+        .await?
+        .is_some_and(|ns| ns.metadata.deletion_timestamp.is_some()))
+}
+
 /// Borra el namespace de un proyecto. Devuelve `false` (y no borra nada) si
 /// existe pero no lo creó paas: la API nunca debe borrar un namespace ajeno,
 /// aunque un dato equivocado apunte a él.

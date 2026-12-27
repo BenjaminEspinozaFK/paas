@@ -54,15 +54,6 @@ impl RateLimiter {
         queue.push_back(now);
     }
 
-    /// Comprueba y registra a la vez: `Err(segundos)` si ya no le quedan intentos.
-    pub fn hit(&self, key: &str) -> Result<(), u64> {
-        if let Some(wait) = self.blocked(key) {
-            return Err(wait);
-        }
-        self.record(key);
-        Ok(())
-    }
-
     /// Olvida los intentos de `key` (p. ej. tras un login correcto).
     pub fn reset(&self, key: &str) {
         self.hits
@@ -83,26 +74,61 @@ impl RateLimiter {
 }
 
 /// Los límites de la API.
+///
+/// Por IP solo cuentan los intentos **fallidos**: en una sala de clases (o
+/// detrás de un balanceador) muchas personas comparten la misma IP, y contar
+/// también los logins correctos bloquearía a quien escribe bien su contraseña.
 pub struct Limits {
-    /// Intentos de login por IP.
-    pub login_ip: RateLimiter,
-    /// Intentos de login *fallidos* por correo.
-    pub login_email: RateLimiter,
-    /// Registro con invitación y configuración inicial, por IP.
-    pub signup_ip: RateLimiter,
+    /// Logins fallidos por IP.
+    login_ip: RateLimiter,
+    /// Logins fallidos por correo (frena probar contraseñas contra una cuenta).
+    login_email: RateLimiter,
+    /// Registros fallidos por IP (con invitación o la configuración inicial).
+    signup_ip: RateLimiter,
 }
 
 impl Default for Limits {
     fn default() -> Self {
         Self {
-            login_ip: RateLimiter::new(20, Duration::from_secs(10 * 60)),
+            login_ip: RateLimiter::new(50, Duration::from_secs(10 * 60)),
             login_email: RateLimiter::new(10, Duration::from_secs(15 * 60)),
-            signup_ip: RateLimiter::new(20, Duration::from_secs(10 * 60)),
+            signup_ip: RateLimiter::new(50, Duration::from_secs(10 * 60)),
         }
     }
 }
 
 impl Limits {
+    /// `Err(segundos)` si esta IP o este correo ya no pueden intentar entrar.
+    pub fn check_login(&self, ip: &str, email: &str) -> Result<(), u64> {
+        match self
+            .login_ip
+            .blocked(ip)
+            .or(self.login_email.blocked(email))
+        {
+            Some(wait) => Err(wait),
+            None => Ok(()),
+        }
+    }
+
+    pub fn login_failed(&self, ip: &str, email: &str) {
+        self.login_ip.record(ip);
+        self.login_email.record(email);
+    }
+
+    /// Un login correcto perdona los fallos de esa cuenta (no los de la IP, que
+    /// pueden ser de otras personas).
+    pub fn login_succeeded(&self, email: &str) {
+        self.login_email.reset(email);
+    }
+
+    pub fn check_signup(&self, ip: &str) -> Result<(), u64> {
+        self.signup_ip.blocked(ip).map_or(Ok(()), Err)
+    }
+
+    pub fn signup_failed(&self, ip: &str) {
+        self.signup_ip.record(ip);
+    }
+
     pub fn purge(&self) {
         self.login_ip.purge();
         self.login_email.purge();
@@ -117,13 +143,14 @@ mod tests {
     #[test]
     fn blocks_after_max_attempts_per_key() {
         let l = RateLimiter::new(3, Duration::from_secs(60));
-        assert!(l.hit("a").is_ok());
-        assert!(l.hit("a").is_ok());
-        assert!(l.hit("a").is_ok());
-        let wait = l.hit("a").unwrap_err();
+        for _ in 0..3 {
+            assert!(l.blocked("a").is_none());
+            l.record("a");
+        }
+        let wait = l.blocked("a").unwrap();
         assert!((1..=60).contains(&wait));
         // Otra clave no se ve afectada.
-        assert!(l.hit("b").is_ok());
+        assert!(l.blocked("b").is_none());
     }
 
     #[test]
@@ -140,5 +167,39 @@ mod tests {
         assert!(l.blocked("a").is_none());
         l.purge();
         assert!(l.hits.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_whole_class_can_log_in_from_the_same_ip() {
+        let limits = Limits::default();
+        // 200 estudiantes que escriben bien su contraseña, desde la misma red.
+        for i in 0..200 {
+            let email = format!("alumno{i}@uct.cl");
+            assert!(limits.check_login("10.0.0.1", &email).is_ok(), "alumno {i}");
+            limits.login_succeeded(&email);
+        }
+        // Algunos se equivocan una vez: nadie queda bloqueado.
+        for i in 0..20 {
+            limits.login_failed("10.0.0.1", &format!("alumno{i}@uct.cl"));
+        }
+        assert!(limits.check_login("10.0.0.1", "alumno199@uct.cl").is_ok());
+    }
+
+    #[test]
+    fn guessing_passwords_gets_blocked() {
+        let limits = Limits::default();
+        // Contra una cuenta: 10 fallos bloquean esa cuenta desde cualquier IP.
+        for i in 0..10 {
+            limits.login_failed(&format!("10.0.0.{i}"), "admin@x.com");
+        }
+        assert!(limits.check_login("10.9.9.9", "admin@x.com").is_err());
+        // Desde una IP contra muchas cuentas: 50 fallos bloquean esa IP.
+        for i in 0..50 {
+            limits.login_failed("10.0.0.99", &format!("u{i}@x.com"));
+        }
+        assert!(limits.check_login("10.0.0.99", "otra@x.com").is_err());
+        // Un login correcto no borra los fallos de la IP (pueden ser de otros).
+        limits.login_succeeded("otra@x.com");
+        assert!(limits.check_login("10.0.0.99", "otra@x.com").is_err());
     }
 }

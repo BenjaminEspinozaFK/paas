@@ -25,6 +25,10 @@ pub enum AppError {
     /// El proyecto (o su organización) venció: no se puede cambiar ni encender.
     #[error("this project has expired")]
     Expired,
+    /// Un proyecto con ese nombre se acaba de borrar y Kubernetes todavía está
+    /// terminando de limpiarlo: hay que esperar un momento.
+    #[error("a project with that name is still being deleted; try again in a minute")]
+    StillDeleting,
     /// El proyecto llegó al tope de su cuota (de recursos o de objetos).
     #[error("{0}")]
     QuotaExceeded(String),
