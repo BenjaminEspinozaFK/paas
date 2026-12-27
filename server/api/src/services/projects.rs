@@ -72,19 +72,37 @@ pub async fn create(
     let project = projects::insert(&mut *tx, org.id, &input.slug, input.name.trim(), &ns_name)
         .await
         .map_err(|e| AppError::from(e).conflict_as("project slug already taken"))?;
-    namespaces::create(&state.kube, &namespace)
-        .await
-        .map_err(|e| {
-            AppError::from(e).conflict_as(&format!(
-                "namespace {ns_name} already exists in the cluster"
-            ))
-        })?;
-    // Cuota y límites desde el primer momento.
+    if let Err(e) = namespaces::create(&state.kube, &namespace).await {
+        // Un proyecto recién borrado con el mismo nombre: su namespace sigue
+        // terminando de borrarse. Es cuestión de esperar, no un conflicto real.
+        if namespaces::is_terminating(&state.kube, &ns_name)
+            .await
+            .unwrap_or(false)
+        {
+            return Err(AppError::StillDeleting);
+        }
+        return Err(AppError::from(e).conflict_as(&format!(
+            "namespace {ns_name} already exists in the cluster"
+        )));
+    }
+    // Desde aquí el namespace ya existe: si algo falla, se borra, para que el
+    // nombre del proyecto no quede ocupado para siempre por un namespace huérfano.
     let quota = project
         .quota_override
         .effective(&state.config.default_quota);
-    namespaces::apply_policies(&state.kube, &ns_name, &quota).await?;
-    tx.commit().await?;
+    let finished = async {
+        // Cuota y límites desde el primer momento.
+        namespaces::apply_policies(&state.kube, &ns_name, &quota).await?;
+        tx.commit().await?;
+        Ok::<_, AppError>(())
+    }
+    .await;
+    if let Err(e) = finished {
+        if let Err(cleanup) = namespaces::delete(&state.kube, &ns_name).await {
+            tracing::warn!(namespace = %ns_name, error = %cleanup, "no se pudo borrar el namespace de un proyecto fallido");
+        }
+        return Err(e);
+    }
     Ok(project)
 }
 

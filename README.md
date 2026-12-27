@@ -145,7 +145,7 @@ Este proyecto **nunca usa tu `~/.kube/config` por accidente**:
 - **Sesiones**: cookie `HttpOnly` y `SameSite=Lax`, sin `Domain` (las apps en subdominios no la reciben). Solo se guarda el SHA-256 del token. Las contraseñas usan argon2id. El login tarda lo mismo exista o no el correo, así no se puede averiguar qué cuentas existen.
 - **Pod Security `baseline`** en cada namespace (sin contenedores privilegiados ni acceso al host).
 - **SQL siempre parametrizado** y nombres validados antes de llegar a Kubernetes.
-- **Límite de intentos**: login (20 por IP cada 10 min y 10 fallidos por correo cada 15 min), registro con invitación y configuración inicial responden `429` con `Retry-After`. Detrás de un proxy (`PAAS_TRUST_PROXY=true`, automático con el Ingress del chart) se usa la IP que agrega el proxy, no la que escribe el cliente.
+- **Límite de intentos**: 10 logins fallidos por correo cada 15 min y 50 fallidos por IP cada 10 min; el registro con invitación y la configuración inicial, 50 fallidos por IP cada 10 min. Responden `429` con `Retry-After`. Por IP solo cuentan los fallos: en una sala de clases muchas personas comparten la misma IP y no deben bloquearse por entrar bien. Detrás de un proxy (`PAAS_TRUST_PROXY=true`, automático con el Ingress del chart) se usa la IP que agrega el proxy, no la que escribe el cliente.
 - **Cuotas por proyecto**: una app no puede acaparar los recursos del cluster, y todo contenedor tiene límites (el `LimitRange` los pone si la app no los define).
 - **Instalación con permisos mínimos** (RBAC del chart) y contenedores de la plataforma sin root y de solo lectura.
 - **Webhooks** verificados con HMAC-SHA256 en tiempo constante; sin secreto configurado, el endpoint no existe.

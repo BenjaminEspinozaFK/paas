@@ -54,7 +54,14 @@ pub fn compute(
         (AppPhase::Stopped, None, None)
     } else if let Some(d) = diagnosis.or(replica_failure) {
         // Un problema reconocido manda: es lo que el usuario necesita saber.
-        (AppPhase::Failed, Some(d.issue), Some(d.detail))
+        // Excepción: al tope de la cuota pero con réplicas atendiendo, la app
+        // funciona; el aviso explica por qué no están todas las que pidió.
+        let phase = if d.issue == AppIssue::QuotaExceeded && ready > 0 {
+            AppPhase::Running
+        } else {
+            AppPhase::Failed
+        };
+        (phase, Some(d.issue), Some(d.detail))
     } else if let Some(cond) = deadline_exceeded {
         (
             AppPhase::Failed,
@@ -179,17 +186,25 @@ mod tests {
 
     #[test]
     fn quota_exceeded_is_explained() {
-        let mut d = deploy(1, 1, 1);
-        d.status.as_mut().unwrap().conditions = Some(vec![DeploymentCondition {
-            type_: "ReplicaFailure".into(),
-            status: "True".into(),
-            reason: Some("FailedCreate".into()),
-            message: Some("pods \"web-1\" is forbidden: exceeded quota: paas-limits, requested: limits.cpu=500m".into()),
-            ..Default::default()
-        }]);
-        let s = compute(&app(3), &d, "u".into(), None, 0);
-        assert_eq!(s.phase, Some(AppPhase::Failed));
-        assert_eq!(s.issue, Some(AppIssue::QuotaExceeded));
+        let at_quota = |ready: i32| {
+            let mut d = deploy(ready, ready, ready);
+            d.status.as_mut().unwrap().conditions = Some(vec![DeploymentCondition {
+                type_: "ReplicaFailure".into(),
+                status: "True".into(),
+                reason: Some("FailedCreate".into()),
+                message: Some("pods \"web-1\" is forbidden: exceeded quota: paas-limits, requested: limits.cpu=500m".into()),
+                ..Default::default()
+            }]);
+            compute(&app(3), &d, "u".into(), None, 0)
+        };
+        // Ninguna réplica cabe: la app no funciona.
+        let none = at_quota(0);
+        assert_eq!(none.phase, Some(AppPhase::Failed));
+        assert_eq!(none.issue, Some(AppIssue::QuotaExceeded));
+        // Caben algunas: la app atiende, con el aviso de por qué no están todas.
+        let some = at_quota(1);
+        assert_eq!(some.phase, Some(AppPhase::Running));
+        assert_eq!(some.issue, Some(AppIssue::QuotaExceeded));
     }
 
     #[test]
