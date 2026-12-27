@@ -72,10 +72,11 @@ pub async fn register(
 ) -> AppResult<(CookieJar, Json<Joined>)> {
     state
         .limits
-        .signup_ip
-        .hit(&ip)
+        .check_signup(&ip)
         .map_err(AppError::TooManyRequests)?;
-    let (session, org) = invites::register(&state, &token, input).await?;
+    let (session, org) = invites::register(&state, &token, input)
+        .await
+        .inspect_err(|_| state.limits.signup_failed(&ip))?;
     let (jar, _) = with_cookie(&state, jar, session);
     Ok((jar, Json(Joined { org })))
 }

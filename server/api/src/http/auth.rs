@@ -50,10 +50,11 @@ pub async fn setup(
 ) -> AppResult<(CookieJar, Json<User>)> {
     state
         .limits
-        .signup_ip
-        .hit(&ip)
+        .check_signup(&ip)
         .map_err(AppError::TooManyRequests)?;
-    let session = auth::setup(&state, input).await?;
+    let session = auth::setup(&state, input)
+        .await
+        .inspect_err(|_| state.limits.signup_failed(&ip))?;
     Ok(with_cookie(&state, jar, session))
 }
 
@@ -69,19 +70,15 @@ pub async fn login(
     let email_key = input.email.trim().to_lowercase();
     state
         .limits
-        .login_ip
-        .hit(&ip)
+        .check_login(&ip, &email_key)
         .map_err(AppError::TooManyRequests)?;
-    if let Some(wait) = state.limits.login_email.blocked(&email_key) {
-        return Err(AppError::TooManyRequests(wait));
-    }
     match auth::login(&state, input).await {
         Ok(session) => {
-            state.limits.login_email.reset(&email_key);
+            state.limits.login_succeeded(&email_key);
             Ok(with_cookie(&state, jar, session))
         }
         Err(AppError::InvalidCredentials) => {
-            state.limits.login_email.record(&email_key);
+            state.limits.login_failed(&ip, &email_key);
             Err(AppError::InvalidCredentials)
         }
         Err(e) => Err(e),
