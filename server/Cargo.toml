@@ -37,7 +37,7 @@ rand = "0.9"
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "json", "form", "http2"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 ring = "0.17"
-hmac = "0.12"
+hmac = "0.13"
 # Solo para tests: generar claves RSA de prueba en memoria (ring no genera RSA).
 rsa = "0.9"
 rand_core_06 = { package = "rand_core", version = "0.6", features = ["getrandom"] }
