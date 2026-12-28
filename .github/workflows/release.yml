@@ -1,0 +1,74 @@
+# Publica una versión al crear un tag `vX.Y.Z`:
+#   - la imagen de la plataforma en ghcr.io/<dueño>/paas:X.Y.Z (y :latest)
+#   - el chart de Helm en oci://ghcr.io/<dueño>/charts/paas, versión X.Y.Z
+#   - la página de la versión en GitHub, con notas generadas a partir de los PR
+name: Release
+
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: write # crear la página de la versión
+  packages: write # publicar en ghcr.io
+
+jobs:
+  publicar:
+    name: Publicar versión
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Revisar que las versiones coincidan con el tag
+        id: version
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          chart=$(grep '^version:' deploy/helm/paas/Chart.yaml | awk '{print $2}')
+          app=$(grep '^appVersion:' deploy/helm/paas/Chart.yaml | awk '{print $2}' | tr -d '"')
+          cargo=$(grep -m1 '^version' server/Cargo.toml | cut -d'"' -f2)
+          echo "tag=$version chart=$chart appVersion=$app cargo=$cargo"
+          if [ "$chart" != "$version" ] || [ "$app" != "$version" ] || [ "$cargo" != "$version" ]; then
+            echo "::error::Las versiones no coinciden con el tag $GITHUB_REF_NAME: actualiza deploy/helm/paas/Chart.yaml (version y appVersion) y server/Cargo.toml"
+            exit 1
+          fi
+          # ghcr.io exige minúsculas en el nombre.
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "owner=${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Imagen
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: |
+            ghcr.io/${{ steps.version.outputs.owner }}/paas:${{ steps.version.outputs.version }}
+            ghcr.io/${{ steps.version.outputs.owner }}/paas:latest
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.version=${{ steps.version.outputs.version }}
+            org.opencontainers.image.licenses=Apache-2.0
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - uses: azure/setup-helm@v4
+
+      - name: Chart de Helm
+        run: |
+          helm package deploy/helm/paas --destination dist
+          echo "${{ secrets.GITHUB_TOKEN }}" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
+          helm push "dist/paas-${{ steps.version.outputs.version }}.tgz" "oci://ghcr.io/${{ steps.version.outputs.owner }}/charts"
+
+      - name: Página de la versión
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" "dist/paas-${{ steps.version.outputs.version }}.tgz" \
+            --title "$GITHUB_REF_NAME" --generate-notes
