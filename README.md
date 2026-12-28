@@ -1,5 +1,7 @@
 # paas
 
+[![CI](https://github.com/BenjaminEspinozaFK/paas/actions/workflows/ci.yml/badge.svg?branch=develop)](https://github.com/BenjaminEspinozaFK/paas/actions/workflows/ci.yml) [![Licencia: Apache-2.0](https://img.shields.io/badge/licencia-Apache--2.0-blue.svg)](LICENSE)
+
 Plataforma de despliegue (PaaS) **multi-tenant y simple** sobre Kubernetes, escrita en **Rust** con interfaz en **SvelteKit**.
 
 > Conecta tu repositorio (o una imagen) y la plataforma se encarga del resto: build, red, dominio, base de datos, reinicios y estado. Cada `git push` se despliega solo.
@@ -77,7 +79,8 @@ Para volver a desarrollar con `make operator` + `make api`, ejecuta `make regist
 **En un cluster real** (Traefik como Ingress, con `providers.kubernetesIngress.allowExternalNameServices=true` y `metrics.prometheus.service.enabled=true` para el auto-apagado):
 
 ```bash
-helm install paas deploy/helm/paas -n paas-system --create-namespace \
+helm install paas oci://ghcr.io/benjaminespinozafk/charts/paas --version 0.1.0 \
+  -n paas-system --create-namespace \
   --set platform.baseDomain=apps.ejemplo.com \
   --set api.ingress.enabled=true --set api.ingress.host=panel.ejemplo.com
 ```
@@ -87,6 +90,15 @@ Lo configurable está en [`values.yaml`](deploy/helm/paas/values.yaml): dominio,
 **Permisos mínimos** ([`rbac.yaml`](deploy/helm/paas/templates/rbac.yaml)): la API y el operator tienen cada uno su ServiceAccount con solo los verbos que usan. Ninguno puede **listar** Secrets (solo leer los que conoce por nombre); los Jobs de build solo se crean en el namespace de builds, y las métricas del Ingress solo se leen en el suyo.
 
 **Registry interno**: los nodos descargan las imágenes construidas de `<release>-registry.<namespace>.svc.cluster.local:5000`, un nombre que el runtime de contenedores del nodo no resuelve solo. En kind, `make registry`/`make deploy` le fijan una IP (`registry.clusterIP`) y configuran el containerd del nodo. En producción conviene un registry externo con TLS (`registry.enabled=false`, `registry.host=…`). El registry solo acepta conexiones de los builds; si tu CNI aplica las NetworkPolicies también al tráfico que viene de los nodos (desde ahí descargan las imágenes), agrega la red de los nodos en `registry.pullFrom`.
+
+## Desarrollo y versiones
+
+- **CI**: cada PR y cada push a `main`/`develop` corre en GitHub Actions el formato, clippy y los tests de Rust, el chequeo y el build del panel, la auditoría de dependencias, el chart de Helm y el build de la imagen ([`ci.yml`](.github/workflows/ci.yml)). Dependabot propone las actualizaciones de dependencias cada semana.
+- **Publicar una versión**:
+  1. Sube la versión en `server/Cargo.toml` (`[workspace.package]`) y en `deploy/helm/paas/Chart.yaml` (`version` y `appVersion`), con el mismo número.
+  2. Mergea a `main` y crea el tag: `git tag v0.2.0 && git push origin v0.2.0`.
+  3. [`release.yml`](.github/workflows/release.yml) revisa que las versiones coincidan, publica la imagen `ghcr.io/benjaminespinozafk/paas:<versión>`, el chart `oci://ghcr.io/benjaminespinozafk/charts/paas` y la página de la versión con sus notas.
+- La primera vez que se publica, GitHub crea los paquetes como **privados**: hazlos públicos en *GitHub → Packages → paas (y charts/paas) → Package settings → Change visibility*, o el cluster no podrá descargarlos.
 
 ## Deploy desde Git
 
