@@ -46,7 +46,7 @@ jobs:
         working-directory: client
     steps:
       - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
         with:
           package_json_file: client/package.json
       - uses: actions/setup-node@v4
@@ -69,7 +69,7 @@ jobs:
       - name: cargo audit
         working-directory: server
         run: cargo audit
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
         with:
           package_json_file: client/package.json
       - name: pnpm audit
