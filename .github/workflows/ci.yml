@@ -81,7 +81,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: azure/setup-helm@v4
+      - uses: azure/setup-helm@v5
       - run: helm lint deploy/helm/paas
       # Que el chart se pueda generar con los valores por defecto y con los de kind.
       - run: helm template paas deploy/helm/paas -n paas-system > /dev/null
