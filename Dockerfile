@@ -3,7 +3,7 @@
 # El chart elige qué binario ejecutar en cada Deployment.
 
 # ---- UI ----
-FROM node:24-alpine AS client
+FROM node:26-alpine AS client
 WORKDIR /src/client
 RUN corepack enable
 COPY client/package.json client/pnpm-lock.yaml ./
