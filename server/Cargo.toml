@@ -30,7 +30,7 @@ tower-http = { version = "0.7", features = ["fs", "trace"] }
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "postgres", "macros", "migrate", "uuid", "time"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 argon2 = "0.5"
-sha2 = "0.10"
+sha2 = "0.11"
 base64 = "0.22"
 rand = "0.9"
 # HTTP saliente (GitHub, repos git). TLS con rustls + ring, igual que kube.
